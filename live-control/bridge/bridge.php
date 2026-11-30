@@ -211,7 +211,7 @@ function sanitize_input($value): ?array {
     if (!in_array($value['action'], $actions, true)) return null;
     $allowed = [
         'x', 'y', 'button', 'clickCount', 'deltaX', 'deltaY', 'key', 'code',
-        'keyCode', 'location', 'text', 'repeat', 'altKey', 'ctrlKey', 'metaKey', 'shiftKey'
+        'keyCode', 'location', 'text', 'repeat', 'altKey', 'ctrlKey', 'metaKey', 'shiftKey', 'sequence'
     ];
     $clean = ['action' => (string) $value['action']];
     foreach ($allowed as $key) {

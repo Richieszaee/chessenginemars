@@ -121,6 +121,7 @@ Tokens are 256-bit random values, stored on the bridge only as SHA-256 hashes an
 
 - **Start button stays disabled:** pin Mars Live using Chrome's puzzle menu, then click **Refresh** in the popup. The active tab must be a regular web page.
 - **Chrome can't share this tab:** close any other screen-share or tab-capture session using it, reload the page, then try again. Start Mars Live from the exact tab you want to share.
+- **Mouse/keyboard feels delayed or clicks miss:** use the latest extension ZIP and replace the hosted `bridge.php` too; both sides need the updated input relay.
 - **PHP bridge offline:** open the bridge address directly in a browser. A working bridge prints `{"ok":true,"bridge":"php","sessions":0}`. If you see a blank page or an error, check the PHP version and that `data/` is writable.
 - **Controller cannot join:** confirm the PIN is current, the session window is still open, and no other controller is already connected.
 - **Allow control fails:** close DevTools or another extension debugger attached to the target tab, then request control again.

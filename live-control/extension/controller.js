@@ -19,13 +19,26 @@ const state = {
   requestTimer: 0,
   toastTimer: 0,
   lastMoveAt: 0,
+  inputQueue: [],
+  inputSequence: 0,
+  pendingMove: null,
+  pendingWheel: null,
+  inputSending: false,
   pointerDown: false,
   pointerButton: 'left',
+  pointerClickCount: 1,
+  lastPointerPosition: { x: 0, y: 0 },
   pressedKeys: new Set(),
   errorShown: false
 };
 const canvas = $('screen');
 const ctx = canvas.getContext('2d', { alpha: false });
+
+function clearPendingInputs() {
+  state.inputQueue.length = 0;
+  state.pendingMove = null;
+  state.pendingWheel = null;
+}
 
 function toast(message) {
   clearTimeout(state.toastTimer);
@@ -150,9 +163,9 @@ function drawFrame(frame) {
   state.afterFrame = frame.sequence;
   const image = new Image();
   image.onload = () => {
-    if (!state.active) return;
-    canvas.width = image.width;
-    canvas.height = image.height;
+    if (!state.active || frame.sequence < state.lastFrameSequence) return;
+    if (canvas.width !== image.width) canvas.width = image.width;
+    if (canvas.height !== image.height) canvas.height = image.height;
     ctx.drawImage(image, 0, 0);
     state.hasFrame = true;
     $('screenWaiting').hidden = true;
@@ -168,6 +181,11 @@ function applyRemoteState(remote) {
   state.granted = remote.controlGranted === true;
   state.paused = state.granted && remote.paused === true;
   state.requestPending = remote.requestPending === true;
+  if (!canControl()) {
+    clearPendingInputs();
+    state.pointerDown = false;
+    state.pointerClickCount = 1;
+  }
   if (remote.targetTitle) state.hostTitle = remote.targetTitle;
   if (state.granted && !wasGranted) {
     toast('Control approved. Click the screen to send mouse and keyboard input.');
@@ -217,6 +235,7 @@ async function poll() {
     if (state.active && !state.errorShown) {
       state.errorShown = true;
       state.connected = false;
+      clearPendingInputs();
       updateConnection();
       toast('PHP bridge connection lost. Waiting for it to come back.');
     }
@@ -227,7 +246,7 @@ async function poll() {
 
 function startPolling() {
   clearInterval(state.pollTimer);
-  state.pollTimer = setInterval(poll, 300);
+  state.pollTimer = setInterval(poll, 120);
   poll();
 }
 
@@ -260,6 +279,7 @@ async function join() {
     state.after = 0;
     state.afterFrame = 0;
     state.lastFrameSequence = 0;
+    state.inputSequence = 0;
     state.hasFrame = false;
     state.errorShown = false;
     applyRemoteState(response.state || {});
@@ -292,8 +312,11 @@ function endController(message) {
   state.after = 0;
   state.afterFrame = 0;
   state.lastFrameSequence = 0;
+  state.inputSequence = 0;
+  clearPendingInputs();
   state.pressedKeys.clear();
   state.pointerDown = false;
+  state.pointerClickCount = 1;
   $('liveView').hidden = true;
   $('setupView').hidden = false;
   setJoinError(message || '');
@@ -301,9 +324,10 @@ function endController(message) {
   updateControlUI();
 }
 
-function pointerPosition(event) {
+function pointerPosition(event, clampOutside = false) {
   const rect = canvas.getBoundingClientRect();
-  const sourceRatio = canvas.width / canvas.height;
+  if (!rect.width || !rect.height) return null;
+  const sourceRatio = (canvas.width || 1280) / (canvas.height || 720);
   const boxRatio = rect.width / rect.height;
   let contentWidth = rect.width;
   let contentHeight = rect.height;
@@ -316,59 +340,135 @@ function pointerPosition(event) {
     contentHeight = rect.width / sourceRatio;
     offsetY = (rect.height - contentHeight) / 2;
   }
+  const localX = event.clientX - rect.left - offsetX;
+  const localY = event.clientY - rect.top - offsetY;
+  const inside = localX >= 0 && localY >= 0 && localX <= contentWidth && localY <= contentHeight;
+  if (!inside && !clampOutside) return null;
   return {
-    x: Math.min(1, Math.max(0, (event.clientX - rect.left - offsetX) / contentWidth)),
-    y: Math.min(1, Math.max(0, (event.clientY - rect.top - offsetY) / contentHeight))
+    x: Math.min(1, Math.max(0, localX / contentWidth)),
+    y: Math.min(1, Math.max(0, localY / contentHeight))
   };
+}
+
+function sendNextInput() {
+  if (state.inputSending || !canControl()) return;
+  let message = null;
+  if (state.inputQueue.length) message = state.inputQueue.shift();
+  else if (state.pendingWheel) {
+    message = state.pendingWheel;
+    state.pendingWheel = null;
+  } else if (state.pendingMove) {
+    message = state.pendingMove;
+    state.pendingMove = null;
+  }
+  if (!message) return;
+  state.inputSending = true;
+  bridgeRequest('input', { code: state.code, controller_token: state.token, input: message })
+    .catch(() => {})
+    .finally(() => {
+      state.inputSending = false;
+      if (!canControl()) clearPendingInputs();
+      else sendNextInput();
+    });
 }
 
 function sendInput(message) {
   if (!canControl()) return false;
-  bridgeRequest('input', { code: state.code, controller_token: state.token, input: message }).catch(() => {});
+  const input = { ...message, sequence: ++state.inputSequence };
+  if (input.action === 'move') {
+    if (!state.pointerDown && !state.inputSending && !state.inputQueue.length && !state.pendingWheel) {
+      // Hover movement is fire-and-forget for responsiveness. The host uses
+      // sequence numbers to ignore late, out-of-order moves.
+      bridgeRequest('input', { code: state.code, controller_token: state.token, input }).catch(() => {});
+      return true;
+    }
+    state.pendingMove = input;
+  } else if (input.action === 'wheel') {
+    if (state.pendingWheel) {
+      state.pendingWheel = {
+        ...input,
+        deltaX: Math.min(1000, Math.max(-1000, state.pendingWheel.deltaX + input.deltaX)),
+        deltaY: Math.min(1000, Math.max(-1000, state.pendingWheel.deltaY + input.deltaY))
+      };
+    } else {
+      state.pendingWheel = input;
+    }
+  } else {
+    const release = input.action === 'up' || input.action === 'key-up';
+    if (input.action === 'up' && state.pendingMove) {
+      // Keep the final drag position before releasing the button.
+      state.inputQueue.push(state.pendingMove);
+    }
+    state.pendingMove = null;
+    if (state.pendingWheel) {
+      state.inputQueue.push(state.pendingWheel);
+      state.pendingWheel = null;
+    }
+    if (state.inputQueue.length >= 70 && !release) return false;
+    state.inputQueue.push(input);
+  }
+  sendNextInput();
   return true;
 }
 
 canvas.addEventListener('pointermove', (event) => {
   if (!canControl()) return;
+  const position = pointerPosition(event, state.pointerDown);
+  if (!position) return;
+  state.lastPointerPosition = position;
   const now = performance.now();
-  if (now - state.lastMoveAt < 35) return;
+  if (now - state.lastMoveAt < 25) return;
   state.lastMoveAt = now;
-  sendInput({ action: 'move', ...pointerPosition(event) });
+  sendInput({ action: 'move', ...position });
 });
 canvas.addEventListener('pointerdown', (event) => {
   canvas.focus();
   if (!canControl()) return;
-  const button = event.button === 0 ? 'left' : event.button === 2 ? 'right' : event.button === 1 ? 'middle' : '';
+  const position = pointerPosition(event);
+  if (!position) return;
+  const button = event.pointerType === 'touch' ? 'left'
+    : event.button === 0 ? 'left' : event.button === 2 ? 'right' : event.button === 1 ? 'middle' : '';
   if (!button) return;
   event.preventDefault();
   state.pointerDown = true;
   state.pointerButton = button;
+  state.pointerClickCount = Math.min(3, Math.max(1, Math.round(event.detail) || 1));
+  state.lastPointerPosition = position;
   try { canvas.setPointerCapture(event.pointerId); } catch (error) {}
   sendInput({
-    action: 'down', ...pointerPosition(event), button, clickCount: event.detail || 1,
+    action: 'down', ...position, button, clickCount: state.pointerClickCount,
     altKey: event.altKey, ctrlKey: event.ctrlKey, metaKey: event.metaKey, shiftKey: event.shiftKey
   });
 });
 function releasePointer(event) {
   if (!state.pointerDown) return;
   const button = state.pointerButton;
+  const clickCount = state.pointerClickCount || 1;
+  const position = pointerPosition(event, true) || state.lastPointerPosition;
+  state.lastPointerPosition = position;
   state.pointerDown = false;
+  state.pointerClickCount = 1;
   sendInput({
-    action: 'up', ...pointerPosition(event), button, clickCount: 1,
+    action: 'up', ...position, button, clickCount,
     altKey: event.altKey, ctrlKey: event.ctrlKey, metaKey: event.metaKey, shiftKey: event.shiftKey
   });
 }
 canvas.addEventListener('pointerup', releasePointer);
 canvas.addEventListener('pointercancel', releasePointer);
-canvas.addEventListener('pointerleave', releasePointer);
+canvas.addEventListener('lostpointercapture', releasePointer);
 canvas.addEventListener('contextmenu', (event) => {
   if (canControl()) event.preventDefault();
 });
 canvas.addEventListener('wheel', (event) => {
   if (!canControl()) return;
+  const position = pointerPosition(event);
+  if (!position) return;
   event.preventDefault();
+  const scale = event.deltaMode === 1 ? 40 : event.deltaMode === 2 ? Math.max(1, canvas.clientHeight) : 1;
+  const deltaX = Math.min(1000, Math.max(-1000, event.deltaX * scale));
+  const deltaY = Math.min(1000, Math.max(-1000, event.deltaY * scale));
   sendInput({
-    action: 'wheel', ...pointerPosition(event), deltaX: event.deltaX, deltaY: event.deltaY,
+    action: 'wheel', ...position, deltaX, deltaY,
     altKey: event.altKey, ctrlKey: event.ctrlKey, metaKey: event.metaKey, shiftKey: event.shiftKey
   });
 }, { passive: false });
@@ -402,6 +502,11 @@ canvas.addEventListener('keyup', (event) => {
 });
 window.addEventListener('blur', () => {
   if (!canControl()) return;
+  if (state.pointerDown) {
+    state.pointerDown = false;
+    sendInput({ action: 'up', ...state.lastPointerPosition, button: state.pointerButton, clickCount: state.pointerClickCount || 1 });
+    state.pointerClickCount = 1;
+  }
   for (const key of state.pressedKeys) {
     const [code, ...rest] = key.split(':');
     sendInput({ action: 'key-up', key: rest.join(':'), code, keyCode: 0 });

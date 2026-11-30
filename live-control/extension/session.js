@@ -28,7 +28,10 @@ const state = {
   stateInFlight: false,
   stateDirty: false,
   lastEventId: 0,
-  inputQueue: Promise.resolve(),
+  lastInputSequence: 0,
+  inputQueue: [],
+  pendingMove: null,
+  inputProcessing: false,
   queuedInputs: 0,
   inputErrorShown: false,
   viewport: { width: 0, height: 0 },
@@ -37,6 +40,12 @@ const state = {
 const video = $('preview');
 const canvas = $('captureCanvas');
 const ctx = canvas.getContext('2d', { alpha: false });
+
+function clearPendingInput() {
+  state.inputQueue.length = 0;
+  state.pendingMove = null;
+  state.queuedInputs = 0;
+}
 
 function toast(message) {
   clearTimeout(state.toastTimer);
@@ -251,6 +260,8 @@ async function detachDebugger() {
 
 function connectBridge() {
   if (!state.code || state.ended) return;
+  clearPendingInput();
+  state.lastInputSequence = 0;
   state.registered = false;
   state.bridgeOnline = false;
   state.controllerConnected = false;
@@ -280,6 +291,8 @@ function connectBridge() {
 function handleHostEvent(event) {
   if (!event || typeof event.type !== 'string') return;
   if (event.type === 'controller-joined') {
+    clearPendingInput();
+    state.lastInputSequence = 0;
     state.controllerConnected = true;
     state.controlGranted = false;
     state.requestPending = false;
@@ -287,6 +300,8 @@ function handleHostEvent(event) {
     broadcastState();
     toast('Controller connected in view-only mode. You decide whether to allow control.');
   } else if (event.type === 'controller-left') {
+    clearPendingInput();
+    state.lastInputSequence = 0;
     state.controllerConnected = false;
     state.controlGranted = false;
     state.requestPending = false;
@@ -301,7 +316,13 @@ function handleHostEvent(event) {
     broadcastState();
     toast('A controller requested mouse and keyboard control.');
   } else if (event.type === 'input') {
-    handleInput(event.payload);
+    const input = event.payload || {};
+    const sequence = input.sequence;
+    if (Number.isSafeInteger(sequence)) {
+      if (sequence <= state.lastInputSequence) return;
+      state.lastInputSequence = sequence;
+    }
+    handleInput(input);
   }
 }
 
@@ -323,6 +344,8 @@ function hostPoll() {
     const wasConnected = state.controllerConnected;
     state.controllerConnected = remote.controllerConnected === true;
     if (wasConnected && !state.controllerConnected) {
+      clearPendingInput();
+      state.lastInputSequence = 0;
       state.controlGranted = false;
       state.requestPending = false;
       state.paused = false;
@@ -337,6 +360,8 @@ function hostPoll() {
     sendBannerState();
   }).catch(() => {
     if (state.ended) return;
+    clearPendingInput();
+    state.lastInputSequence = 0;
     state.bridgeOnline = false;
     state.controllerConnected = false;
     state.controlGranted = false;
@@ -353,7 +378,7 @@ function hostPoll() {
 
 function startHostPolling() {
   clearInterval(state.pollTimer);
-  state.pollTimer = setInterval(hostPoll, 500);
+  state.pollTimer = setInterval(hostPoll, 120);
   hostPoll();
 }
 
@@ -383,6 +408,7 @@ async function approveControl() {
 }
 
 function declineControl() {
+  clearPendingInput();
   state.requestPending = false;
   state.controlGranted = false;
   broadcastState();
@@ -393,12 +419,14 @@ function declineControl() {
 function togglePause() {
   if (!state.controlGranted) return;
   state.paused = !state.paused;
-  if (!state.paused) state.inputErrorShown = false;
+  if (state.paused) clearPendingInput();
+  else state.inputErrorShown = false;
   broadcastState();
   toast(state.paused ? 'Remote control paused. Your local mouse still works.' : 'Remote control resumed.');
 }
 
 async function revokeControl() {
+  clearPendingInput();
   state.controlGranted = false;
   state.paused = false;
   state.requestPending = false;
@@ -443,6 +471,7 @@ async function dispatchInput(message) {
   const x = normalized(message.x);
   const y = normalized(message.y);
   const viewport = await getViewport();
+  if (state.ended || !state.controlGranted || state.paused || !state.debuggerAttached) return;
   if (!viewport.width || !viewport.height) return;
   const px = x === null ? 0 : x * viewport.width;
   const py = y === null ? 0 : y * viewport.height;
@@ -484,31 +513,70 @@ async function dispatchInput(message) {
   }
 }
 
+async function drainInputQueue() {
+  if (state.inputProcessing) return;
+  state.inputProcessing = true;
+  try {
+    while (!state.ended && state.controlGranted && !state.paused && state.debuggerAttached) {
+      let message = null;
+      if (state.inputQueue.length) {
+        message = state.inputQueue.shift();
+      } else if (state.pendingMove) {
+        message = state.pendingMove;
+        state.pendingMove = null;
+      } else {
+        break;
+      }
+      state.queuedInputs = state.inputQueue.length + (state.pendingMove ? 1 : 0);
+      await dispatchInput(message);
+    }
+  } catch (error) {
+    clearPendingInput();
+    if (!state.inputErrorShown && !state.ended) {
+      state.inputErrorShown = true;
+      state.controlGranted = false;
+      state.paused = false;
+      broadcastState();
+      toast('Remote input stopped because Chrome detached from the tab. Review the session before allowing control again.');
+    }
+  } finally {
+    state.inputProcessing = false;
+    const canProcess = !state.ended && state.controlGranted && !state.paused && state.debuggerAttached;
+    if (!canProcess) clearPendingInput();
+    else {
+      state.queuedInputs = state.inputQueue.length + (state.pendingMove ? 1 : 0);
+      if (state.queuedInputs) drainInputQueue();
+    }
+  }
+}
+
 function handleInput(message) {
   if (!state.controlGranted || state.paused || !state.debuggerAttached || state.ended) return;
-  if (state.queuedInputs > 70) return;
-  state.queuedInputs += 1;
-  state.inputQueue = state.inputQueue.then(async () => {
-    try {
-      await dispatchInput(message);
-    } catch (error) {
-      if (!state.inputErrorShown && !state.ended) {
-        state.inputErrorShown = true;
-        state.controlGranted = false;
-        state.paused = false;
-        broadcastState();
-        toast('Remote input stopped because Chrome detached from the tab. Review the session before allowing control again.');
-      }
-    } finally {
-      state.queuedInputs -= 1;
+  if (!message || typeof message.action !== 'string') return;
+
+  if (message.action === 'move') {
+    // Mouse position is replaceable; never let a backlog of stale moves delay
+    // a click or key event.
+    state.pendingMove = message;
+  } else {
+    const release = message.action === 'up' || message.action === 'key-up';
+    if (message.action === 'up' && state.pendingMove) {
+      // Preserve the last drag position immediately before mouse release.
+      state.inputQueue.push(state.pendingMove);
     }
-  });
+    state.pendingMove = null;
+    if (state.inputQueue.length >= 70 && !release) return;
+    state.inputQueue.push(message);
+  }
+
+  state.queuedInputs = state.inputQueue.length + (state.pendingMove ? 1 : 0);
+  drainInputQueue();
 }
 
 function startFrameLoop() {
   clearInterval(state.frameTimer);
   clearInterval(state.durationTimer);
-  state.frameTimer = setInterval(sendFrame, 200);
+  state.frameTimer = setInterval(sendFrame, 120);
   state.durationTimer = setInterval(updateDuration, 1000);
 }
 
@@ -671,6 +739,7 @@ async function stopSession(reason) {
   state.controllerConnected = false;
   state.requestPending = false;
   state.paused = false;
+  clearPendingInput();
   clearInterval(state.pollTimer);
   clearInterval(state.frameTimer);
   clearInterval(state.durationTimer);
