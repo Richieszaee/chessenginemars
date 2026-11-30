@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Mars Live — Browser Control",
   "short_name": "Mars Live",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Share one browser tab with a controller you approve. You approve sharing and control separately, and your local mouse always works.",
   "minimum_chrome_version": "110",
   "icons": {
@@ -22,7 +22,7 @@
   },
   "permissions": [
     "activeTab",
-    "desktopCapture",
+    "tabCapture",
     "scripting",
     "storage",
     "debugger"

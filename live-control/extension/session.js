@@ -19,7 +19,6 @@ const state = {
   startedAt: 0,
   sequence: 0,
   stream: null,
-  desktopRequestId: 0,
   pollTimer: 0,
   frameTimer: 0,
   durationTimer: 0,
@@ -56,7 +55,7 @@ function setupError(message) {
   $('setupError').textContent = message || '';
   $('setupError').hidden = !message;
   $('shareButton').disabled = !state.targetTabId || !!message;
-  $('shareLabel').textContent = state.targetTabId ? 'Choose tab & share' : 'Tab unavailable';
+  $('shareLabel').textContent = state.targetTabId ? 'Share this tab' : 'Tab unavailable';
 }
 
 function randomCode() {
@@ -569,18 +568,26 @@ async function persistSession() {
   }
 }
 
-// chooseDesktopMedia() returns a cancel id synchronously and only ever hands
-// the real stream id to its callback, so it must be wrapped in a Promise.
-//
-// targetTab is deliberately NOT passed. Per the Chrome docs, passing it makes
-// the stream usable only "by frames in the given tab" — and session.html is an
-// extension page, not a frame in the shared tab, so capture aborts with
-// "Error starting tab capture". Omitting it makes the stream available to "the
-// calling extension", which is what we are.
-function chooseTabStream() {
+// Capture exactly the tab Mars Live was opened from. The toolbar click grants
+// activeTab for this tab; getMediaStreamId is called only after the user clicks
+// Share this tab. Its callback-style form works back to Chrome 71.
+function getTargetTabStreamId(tabId) {
   return new Promise((resolve, reject) => {
     try {
-      state.desktopRequestId = chrome.desktopCapture.chooseDesktopMedia(['tab'], resolve);
+      if (!chrome.tabCapture || !chrome.tabCapture.getMediaStreamId) {
+        reject(new Error('Tab capture is not available in this Chrome version.'));
+        return;
+      }
+      chrome.tabCapture.getMediaStreamId({ targetTabId: tabId }, (streamId) => {
+        const lastError = chrome.runtime.lastError;
+        if (lastError) {
+          reject(new Error(lastError.message || 'Chrome could not start tab capture.'));
+        } else if (!streamId) {
+          reject(new Error('Chrome did not provide a tab capture stream.'));
+        } else {
+          resolve(streamId);
+        }
+      });
     } catch (error) {
       reject(error);
     }
@@ -591,10 +598,10 @@ async function startSharing() {
   if (state.sharing || state.ended) return;
   setupError('');
   $('shareButton').disabled = true;
-  $('shareLabel').textContent = 'Waiting for Chrome…';
+  $('shareLabel').textContent = 'Starting capture…';
   let stream = null;
   try {
-    const streamId = await chooseTabStream();
+    const streamId = await getTargetTabStreamId(state.targetTabId);
     if (!streamId) {
       setupError('Sharing was canceled. Nothing was captured.');
       return;
@@ -605,7 +612,7 @@ async function startSharing() {
       audio: false,
       video: {
         mandatory: {
-          chromeMediaSource: 'desktop',
+          chromeMediaSource: 'tab',
           chromeMediaSourceId: streamId,
           maxFrameRate: 15
         }
@@ -635,20 +642,24 @@ async function startSharing() {
     state.token = '';
     showView('setup');
     const name = (error && error.name) || '';
-    console.warn('Mars Live share failed:', name, error && error.message);
-    const denied = name === 'NotAllowedError' || name === 'PermissionDeniedError';
-    const busy = name === 'NotReadableError' || name === 'TrackStartError';
+    const detail = String((error && error.message) || '');
+    console.warn('Mars Live share failed:', name, detail);
+    const lowerDetail = detail.toLowerCase();
+    const denied = name === 'NotAllowedError' || name === 'PermissionDeniedError'
+      || /permission|not allowed|unauthori[sz]ed/i.test(detail);
+    const busy = name === 'NotReadableError' || name === 'TrackStartError'
+      || /already.*captur|captur.*already|another.*captur|being captured/i.test(lowerDetail);
     const aborted = name === 'AbortError';
     setupError(denied
-      ? 'Chrome did not grant screen access. Nothing was captured. Try again when you are ready.'
-      : aborted
-        ? 'Chrome could not start capturing that tab. Pick a different tab, or reload the tab and try again.'
-        : busy
-          ? 'That tab is already being captured. Stop the other share (or close the other Mars Live window) and try again.'
-          : `The tab could not be shared${name ? ` (${name})` : ''}. Close any existing capture of this tab and try again.`);
+      ? 'Chrome blocked sharing. Reopen Mars Live from this tab and try again.'
+      : busy
+        ? 'Chrome could not start sharing this tab. Stop any other share of it and try again.'
+        : aborted
+          ? 'Chrome could not start sharing this tab. Reload the tab and try again.'
+          : `This tab could not be shared${name ? ` (${name})` : ''}. Reload the tab and try again.`);
   } finally {
     $('shareButton').disabled = false;
-    $('shareLabel').textContent = 'Choose tab & share';
+    $('shareLabel').textContent = 'Share this tab';
   }
 }
 
@@ -663,10 +674,6 @@ async function stopSession(reason) {
   clearInterval(state.pollTimer);
   clearInterval(state.frameTimer);
   clearInterval(state.durationTimer);
-  if (state.desktopRequestId) {
-    try { chrome.desktopCapture.cancelChooseDesktopMedia(state.desktopRequestId); } catch (error) {}
-    state.desktopRequestId = 0;
-  }
   if (state.registered && state.code) {
     bridgeRequest('end', { code: state.code, host_token: state.token }, true).catch(() => {});
   }

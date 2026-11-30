@@ -7,7 +7,7 @@ Mars Live lets a controller view and operate **one web tab** while the host stay
 ## What makes it consent-first
 
 1. **Pin required.** The popup asks the user to pin Mars Live before starting a session.
-2. **Chrome accepts the share.** The native `desktopCapture` picker is used; no tab is captured before the user chooses it.
+2. **The host starts the share.** Clicking **Share this tab** captures only the web tab Mars Live was opened from. No other tab or window is captured.
 3. **A controller is view-only.** Joining with the six-digit PIN does not grant input access.
 4. **Input is separately approved.** The host must click **Allow control** before mouse or keyboard events are accepted.
 5. **The host can always interrupt.** The shared tab has a persistent Mars Live banner with **Pause** and **Stop**. The local mouse is never blocked.
@@ -56,8 +56,7 @@ Click the pinned **Mars Live** icon, open **Connection settings**, paste the `br
 
 1. Open a regular `http://` or `https://` tab.
 2. Click the pinned **Mars Live** extension and click **Connect**.
-3. In the session window, click **Choose tab & share**.
-4. Select the intended tab in Chrome's native prompt and accept.
+3. Check that the session window shows the tab you want, then click **Share this tab**.
 
 The session window shows the live preview and a six-digit PIN. Chrome's sharing indicator and the Mars Live banner remain visible on the shared tab. The popup also shows **Your PIN** when you reopen it during a live session.
 
@@ -85,7 +84,7 @@ See [`REMOTE.md`](REMOTE.md) for hosting notes, HTTPS, and the `data/` permissio
 
 ### What is shared
 
-- Only the tab selected in Chrome's native picker.
+- Only the exact web tab Mars Live was opened from.
 - The captured viewport is sent as live JPEG frames through the configured bridge while a controller is connected.
 - Mouse and keyboard input is accepted only while the host has granted control and has not paused it.
 - No recording, frame storage, account, or persistent remote-access credential is created.
@@ -112,7 +111,7 @@ Tokens are 256-bit random values, stored on the bridge only as SHA-256 hashes an
 | Permission | Why it is needed |
 | --- | --- |
 | `activeTab` | Grants temporary access to the tab the user explicitly shares. |
-| `desktopCapture` | Opens Chrome's native tab-sharing picker. |
+| `tabCapture` | Captures only the tab Mars Live was opened from, after the host clicks **Share this tab**. |
 | `scripting` | Shows the consent/stop banner in the selected tab. |
 | `debugger` | Sends trusted mouse and keyboard events to the selected tab after approval. |
 | `storage` | Saves the bridge address and the current session window locally. |
@@ -121,6 +120,7 @@ Tokens are 256-bit random values, stored on the bridge only as SHA-256 hashes an
 ## Troubleshooting
 
 - **Start button stays disabled:** pin Mars Live using Chrome's puzzle menu, then click **Refresh** in the popup. The active tab must be a regular web page.
+- **Chrome can't share this tab:** close any other screen-share or tab-capture session using it, reload the page, then try again. Start Mars Live from the exact tab you want to share.
 - **PHP bridge offline:** open the bridge address directly in a browser. A working bridge prints `{"ok":true,"bridge":"php","sessions":0}`. If you see a blank page or an error, check the PHP version and that `data/` is writable.
 - **Controller cannot join:** confirm the PIN is current, the session window is still open, and no other controller is already connected.
 - **Allow control fails:** close DevTools or another extension debugger attached to the target tab, then request control again.

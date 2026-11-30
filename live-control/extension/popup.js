@@ -119,7 +119,7 @@ function render() {
     ? 'Pin Mars Live to get started.'
     : !supported
       ? 'Open a regular website tab first.'
-      : 'Chrome will ask you to choose a tab.';
+      : 'Share the tab you opened Mars Live from.';
 
   const code = state.existingSession && state.existingSession.code;
   $('sessionPin').textContent = code || '······';
