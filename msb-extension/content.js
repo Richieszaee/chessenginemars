@@ -1,9 +1,9 @@
 /* ============================================================
-   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v2.5.2
+   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v2.5.3
    Content script world:MAIN. Key diisi lewat POPUP (chrome.storage
    → bridge.js → postMessage) — berlaku di semua situs.
-   v2.5.2: soal panjang penuh · universal CBT · bola di Google
-   (Trusted Types + fetch proxy) · all_frames · Chrome jadul fallback.
+   v2.5.3: fix crash Quizizz/Wayground · AI pinter soal sekolah ID
+   (PPKn normatif, reasoning medium) · wayground.com.
    ============================================================ */
 
 
@@ -21,6 +21,19 @@
     /* =========================================================================
        CONFIG — Backend utama = Gemini (key). Fallback = AI lokal Chrome.
        TANPA Puter.
+
+       CHANGELOG 2.5.3 (FIX CRASH QUIZIZZ/WAYGROUND "Oops! Something went wrong #pg-"):
+       - PENYEBAB: clickOption ngirim KLIK DOBEL (el.click() + dispatch MouseEvent lagi)
+         + ngeset aria-* manual ke DOM React + gak cek elemen masih nempel → React
+         Quizizz kacau → crash screen pas main.
+       - FIX: klik SEKALI doang, cek isConnected, try/catch, aria-* dihapus.
+       - FIX: jeda 600ms antar soal di runAll — SPA (Quizizz/dll) butuh waktu re-render.
+       - NEW: domain BARU Quizizz dikenali: wayground.com (rebrand 2025) → profil
+         selector sama dengan quizizz.com.
+       - 🧠 AI LEBIH PINTAR buat soal pelajaran Indonesia (PPKn dll): prompt jadi
+         tutor kurikulum Merdeka — PPKn/PAI dijawab NORMATIF (yang ideal sesuai
+         Pancasila/norma, bukan opini), bahasa Indonesia sesuai PUEBI.
+         reasoning_effort low→medium + max_tokens 4096 → model mikir lebih dalam.
 
        CHANGELOG 2.5.2 (BARENG 6 FIX — hasil lapangan):
        - FIX SOAL PANJANG: dulu AI cuma dikirim PARAGRAF PERTAMA soal (getQuestionText
@@ -354,6 +367,7 @@
         'docs.google.com': { questionSelector: '.freebirdFormviewerViewItemsItemItem', questionTextSel: '.freebirdFormviewerViewItemsItemTitle' },
         'forms.gle': { questionSelector: '.freebirdFormviewerViewItemsItemItem', questionTextSel: '.freebirdFormviewerViewItemsItemItemTitle' },
         'quizizz.com': { questionSelector: '[class*="question-container" i], [data-question], [class*="questionScreen" i], [data-testid*="question" i], [class*="question-box" i], [class*="quiz-question" i], [class*="questionCard" i]', questionTextSel: '[class*="question-text" i], [class*="questionText" i], [data-testid*="question-text" i], [class*="question-content" i]' },
+        'wayground.com': { questionSelector: '[class*="question-container" i], [data-question], [class*="questionScreen" i], [data-testid*="question" i], [class*="question-box" i], [class*="quiz-question" i], [class*="questionCard" i]', questionTextSel: '[class*="question-text" i], [class*="questionText" i], [data-testid*="question-text" i], [class*="question-content" i]' },   // 🆕 Quizizz rebrand jadi Wayground (2025)
         'quizizz.link': { questionSelector: '[class*="question-container" i], [data-question], [class*="questionScreen" i], [data-testid*="question" i]' },
         'kahoot.it': { questionSelector: '[class*="question" i]' },
         'kahoot.com': { questionSelector: '[class*="question" i]' },
@@ -896,9 +910,9 @@
                         { type: 'text', text: prompt },
                         { type: 'image_url', image_url: { url: imageData } }
                     ] }],
-                    temperature: 0.1, max_tokens: 2048
-                } : { model, messages: [{ role: 'user', content: prompt }], temperature: 0.1, max_tokens: 2048 };
-                if (!hasImg && /gpt-oss/.test(model)) body.reasoning_effort = 'low';   // model reasoning: hemat token mikir, jawaban gak kepotong
+                    temperature: 0.1, max_tokens: 4096
+                } : { model, messages: [{ role: 'user', content: prompt }], temperature: 0.1, max_tokens: 4096 };
+                if (!hasImg && /gpt-oss/.test(model)) body.reasoning_effort = 'medium';   // 🧠 v2.5.3: low→medium — mikir lebih dalam buat soal pelajaran (PPKn/IPS), kuota Groq masih longgar
                 const res = await smartFetch(endpoint, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + apiKey },
@@ -1061,9 +1075,14 @@
        APPLY ANSWER
        ========================================================================= */
     function clickOption(o) {
-        if (!o) return;
-        if (o.input) { if (!o.input.checked) o.input.click(); o.input.checked = true; o.input.dispatchEvent(new Event('change', { bubbles: true })); o.input.dispatchEvent(new Event('input', { bubbles: true })); }
-        if (o.el && o.el !== o.input) { o.el.click(); o.el.setAttribute('aria-selected', 'true'); o.el.setAttribute('aria-checked', 'true'); o.el.dispatchEvent(new MouseEvent('click', { bubbles: true })); }
+        // 🩹 v2.5.3: KLIK SEKALI doang + elemen harus masih nempel (isConnected).
+        //    Dulu: click() + dispatch MouseEvent LAGI (klik dobel!) + set aria-* manual
+        //    → React Quizizz/Wayground kacau → "Oops! Something went wrong #pg-".
+        try {
+            if (!o) return;
+            if (o.input) { if (!o.input.checked && o.input.isConnected) o.input.click(); if (o.input.isConnected) { o.input.checked = true; o.input.dispatchEvent(new Event('change', { bubbles: true })); } }
+            else if (o.el && o.el.isConnected) o.el.click();   // klik native doang — JANGAN dispatch dobel
+        } catch (e) { log('❌ clickOption:', e); }
     }
     function setNativeSelect(sel, targetText) {
         const cleanTarget = targetText.toLowerCase().trim().replace(/["'`\.]+$/g, ''); let bestOpt = null, bestScore = 0;
@@ -1214,6 +1233,7 @@
                 else { addMark(root, 'fail'); fail++; }
                 if (CONFIG.AUTO_SAVE_AI && hash && !lowConf) { newAI[hash] = { answer: result.answer, votes: 1, source: result.model || 'gemini', confidence: conf, type: content.typeInfo.type, model: result.model, text: content.text.substring(0, 200), updatedAt: Date.now() }; }
             } else { addMark(root, 'fail'); fail++; }
+            if (i < qs.length - 1) await sleep(600);   // 🩹 v2.5.3: jeda antar soal — SPA butuh re-render, klik kilat bikin crash
         }
         if (Object.keys(newAI).length > 0) { const merged = { ...state.database, ...newAI, __ver: CACHE_VER }; if (await writeDB(state.blobId, merged)) state.database = merged; }
         state.busy = false; updateBadge(); log('=== SELESAI ===');
