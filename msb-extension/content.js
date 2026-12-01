@@ -1,9 +1,9 @@
 /* ============================================================
-   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v2.6.0
+   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v2.6.1
    Content script world:MAIN. Key diisi lewat POPUP (chrome.storage
    → bridge.js → postMessage) — berlaku di semua situs.
-   v2.6.0: MODE QUALITY — Gemini flash penuh (paling pintar) utama,
-   turun otomatis flash-lite → Groq → lokal. Opsi terdeteksi = dijawab.
+   v2.6.1: MODE AI bisa dipilih di POPUP (Quality/Gemma/Fast/Groq) —
+   Gemma 3 27B (vision, 14.4k/hari) masuk rantai biar gak cuma 20 soal pintar.
    ============================================================ */
 
 
@@ -21,6 +21,22 @@
     /* =========================================================================
        CONFIG — Backend utama = Gemini (key). Fallback = AI lokal Chrome.
        TANPA Puter.
+
+       CHANGELOG 2.6.1 (PILIH AI SENDIRI + GAK CUMA 10 SOAL PINTAR):
+       - NEW AI MODE SELECTOR di POPUP (dropdown "Mode AI"):
+           · QUALITY (default): Flash (pinter, ~20/hari) → Gemma 3 27B (~14.400/hari,
+             PINTAR + VISION) → Flash-Lite → Groq → lokal
+           · GEMMA (hemat pintar): Gemma 3 27B duluan — kuota 14k/hari, bisa VISION,
+             kecerdasan mendekati Flash → sehari ±7.000 soal berkualitas!
+           · FAST: Flash-Lite duluan (gak pinter tapi ngebut & kuota gede)
+           · GROQ: Groq gpt-oss dulu (mode lama)
+         Bisa juga dari console: msb.useMode('quality'|'gemma'|'fast'|'groq')
+       - SOLUSI "jangan cuma 20 soal": Gemma 3 27B = multimodal (vision ✓) dengan
+         kecerdasan mendekati Flash, kuota 14.400/hari → setelah Flash habis, jawaban
+         TETAP PINTAR sampai ribuan soal, gak langsung turun ke model lemah.
+       - Vision di semua lapisan: Flash ✓ · Gemma 27B ✓ · Groq llama-4 ✓ (flash-lite
+         dilewati buat soal gambar).
+       - Mode tersimpan (localStorage + chrome.storage) → refresh tetap kepake.
 
        CHANGELOG 2.6.0 (MODE QUALITY — AI YANG PALING PINTAR DULU):
        - Route baru: GEMINI FLASH PENUH (model gratis paling pintar) jadi UTAMA
@@ -377,6 +393,7 @@
         MIN_AI_CONFIDENCE: 40,
         VERIFY_BELOW: 95,              // 👈 confidence di bawah ini → jawaban DIVERIFIKASI ulang sebelum diklik (v2.5.7: 90→95, hampir semua dicek)
         GEMINI_QUALITY_FIRST: true,    // 🧠 v2.6.0: true = Gemini FLASH PENUH dulu (paling pintar, ~20/hari → auto turun ke flash-lite → Groq). false = hemat (flash-lite dulu)
+        AI_MODE: 'quality',            // 🎛️ v2.6.1: 'quality' | 'gemma' | 'fast' | 'groq' — bisa diganti dari POPUP (dropdown Mode AI) atau msb.useMode('...')
 
         MULTI_HINT: /pilih\s*semua|semua\s*yang|select\s*all|all\s*that\s*apply|more\s*than\s*one|lebih\s*dari\s*satu|multiple\s*answer|pilihan\s*ganda\s*kompleks/i
     };
@@ -827,17 +844,26 @@
        — Model yang terbukti jalan di-cache (geminiModelCache).
        ========================================================================= */
     function scoreGeminiModel(name, hasImg) {
-        // Prioritas berdasar KUOTA GRATIS AI Studio (Nov 2026):
-        //   flash-lite ~500 req/hari · gemma ~14.000/hari · flash ~20/hari · pro/ultra 0 (paid only)
+        // 🎛️ v2.6.1: MODE-AWARE — urutan kandidat tergantung AI_MODE:
+        //   quality: Flash dulu (pinter) → Gemma 3 27B (pinter+vision, 14.4k/hari) → lite
+        //   gemma:   Gemma 3 27B duluan (pinter, kuota 14.4k/hari, ±7k soal/hari)
+        //   fast:    Flash-Lite duluan (gak pinter tapi ngebut, kuota 500/hari)
         let s = 0;
         const v = name.match(/gemini-(\d+)(?:[.-](\d+))?/);
-        if (v) s += parseFloat(`${v[1]}.${v[2] || 0}`) * 10;   // versi terbaru dulu
-        if (/flash-lite/.test(name)) s += 40;                   // kuota gratis terbesar di rumpun gemini
-        else if (/gemma/.test(name)) s += 30;                   // gemma: gratis beneran, 14k/hari
-        else if (/flash/.test(name)) s += 25;                   // flash: cuma ~20/hari — cadangan
-        if (hasImg || CONFIG.GEMINI_QUALITY_FIRST) {            // 👁️ gambar / 🧠 MODE QUALITY (v2.6.0): flash PENUH duluan!
-            if (/flash/.test(name) && !/lite/.test(name)) s += 60;   // flash penuh = paling pintar + multimodal
-            if (/lite/.test(name)) s -= 30;                          // lite = model paling ringan
+        if (v) s += parseFloat(`${v[1]}.${v[2] || 0}`) * 10;
+        const isFlash = /flash/.test(name) && !/lite/.test(name);
+        const isLite = /flash-lite/.test(name);
+        const isGemma27 = /gemma/.test(name) && /27b/i.test(name);
+        const isGemmaSmall = /gemma/.test(name) && !isGemma27;
+        const mode = CONFIG.AI_MODE || 'quality';
+        if (mode === 'gemma') { if (isGemma27) s += 70; if (isFlash) s += 25; if (isLite) s += 10; }
+        else if (mode === 'fast') { if (isLite) s += 60; if (isGemma27) s += 30; if (isFlash) s += 25; }
+        else { if (isFlash) s += 60; if (isGemma27) s += 55; if (isLite) s -= 30; }   // quality (default)
+        if (isGemmaSmall) s -= 20;                              // gemma kecil (12b/4b/1b) → kurang pinter
+        if (hasImg || mode !== 'fast') {                        // 👁️ vision: flash & gemma27 multimodal
+            if (isFlash) s += 60;
+            if (isGemma27) s += 55;
+            if (isLite) s -= 30;                                // lite kadang gak support image
         }
         if (/(pro|ultra)/.test(name)) s -= 1000;                // kuota gratis 0 → skip total
         if (/(preview|exp|thinking)/.test(name)) s -= 15;       // eksperimental → discount dikit
@@ -1178,8 +1204,9 @@
 
         if (CONFIG.AI_BACKEND === 'groq') {
             // ⭐ MODE GROQ UTAMA — fallback cepat: Gemini → lokal (tanpa provider yang pernah macet)
-            log('🧠 Route: QUALITY — Gemini flash (paling pintar) dulu' + (hasImg ? ' 👁️ vision' : '') + ' → turun otomatis: flash-lite → Groq → lokal');
-            let r = await tryGemini() || await tryGroq();
+            const mode = CONFIG.AI_MODE || 'quality';
+            log('🎛️ Route [' + mode + ']: ' + (mode === 'groq' ? 'Groq gpt-oss dulu' : mode === 'gemma' ? 'Gemma 3 27B (pinter, 14.4k/hari) dulu' : mode === 'fast' ? 'Flash-Lite (ngebut) dulu' : 'Flash (paling pintar) → Gemma 27B → lite') + (hasImg ? ' 👁️ vision' : '') + ' → fallback otomatis');
+            let r = (mode === 'groq') ? (await tryGroq() || await tryGemini()) : (await tryGemini() || await tryGroq());
             if (!r) r = await tryLocal();
             r = await maybeVerify(content, r);
             return r || { error: 'Groq & fallback gagal — cek msb.status()' };
@@ -1395,6 +1422,7 @@
        INIT
        ========================================================================= */
     async function init() {
+        try { const m = localStorage.getItem('msb_ai_mode'); if (m && ['quality', 'gemma', 'fast', 'groq'].includes(m)) CONFIG.AI_MODE = m; } catch (e) {}
         await waitForDOM(); injectStyles(); applyGoneClass(); build(); state.lastBody = document.body;   // applyGoneClass dulu → refresh pas mode hidden = gak ada flicker
         keyState = loadKeyState(); saveKeyState();
         state.blobId = localStorage.getItem(CONFIG.STORAGE_KEY); if (!state.blobId) { const id = await newBlob(); if (id) { state.blobId = id; localStorage.setItem(CONFIG.STORAGE_KEY, id); } }
@@ -1414,6 +1442,11 @@
     //   msb.testGemini() / msb.testGroq() / msb.testCerebras() / msb.testGithub() / msb.testPollinations() / msb.testLocal()
     window.msb = {
         run: runAll, undo: undoAll, clearMarks: clearMarksOnly, toggle: toggleBall,
+        useMode: (m) => {   // 🎛️ v2.6.1: pilih AI dari console — msb.useMode('quality'|'gemma'|'fast'|'groq')
+            if (!['quality', 'gemma', 'fast', 'groq'].includes(m)) return 'mode gak dikenal: ' + m + ' (pilihan: quality/gemma/fast/groq)';
+            CONFIG.AI_MODE = m; geminiModelCache = null; try { localStorage.setItem('msb_ai_mode', m); } catch (e) {}
+            log('🎛️ Mode AI:', m); toast('🎛️ AI: ' + m, 1500); return 'mode AI = ' + m;
+        },
         addGeminiKey: (k) => {
             if (!k) return console.log('❌ kasih key-nya: msb.addGeminiKey("AQ.Ab8...")');
             CONFIG.GEMINI_API_KEYS.push(k);
@@ -1542,6 +1575,7 @@
                 const incoming = d.gemini.filter(Boolean);
                 if (incoming.length && JSON.stringify(incoming) !== JSON.stringify(geminiKeys())) { CONFIG.GEMINI_API_KEYS = incoming; keyState = freshKeyState(); saveKeyState(); geminiModelCache = null; log('🔑', incoming.length, 'Gemini key diterima dari popup'); }
             }
+            if (d.mode && ['quality', 'gemma', 'fast', 'groq'].includes(d.mode) && d.mode !== CONFIG.AI_MODE) { CONFIG.AI_MODE = d.mode; geminiModelCache = null; log('🎛️ Mode AI diterima dari popup:', d.mode); }
         } catch (err) {}
     });
 

@@ -1,5 +1,5 @@
-/* bridge.js — ISOLATED world (v2.5.2).
-   Tugas: (1) kirim key dari chrome.storage ke halaman via postMessage,
+/* bridge.js — ISOLATED world (v2.6.1).
+   Tugas: (1) kirim key + mode AI dari chrome.storage ke halaman via postMessage,
    (2) FETCH PROXY: di situs CSP ketat (google.com dll) fetch dari MAIN world diblok
        halaman → proxy lewat sini (isolated world imun CSP halaman, cukup host_permissions),
    (3) FALLBACK Chrome < 111: content script world:MAIN gak dijalankan Chrome jadul →
@@ -7,14 +7,15 @@
 (function () {
     'use strict';
 
-    /* ---- (1) key sync ---- */
+    /* ---- (1) key + mode sync ---- */
     function sendKeys() {
         try {
-            chrome.storage.local.get(['groq_key', 'gemini_keys'], (d) => {
+            chrome.storage.local.get(['groq_key', 'gemini_keys', 'ai_mode'], (d) => {
                 window.postMessage({
                     type: 'msb_keys',
                     groq: d.groq_key || '',
-                    gemini: d.gemini_keys || []
+                    gemini: d.gemini_keys || [],
+                    mode: d.ai_mode || ''
                 }, '*');
             });
         } catch (e) { /* storage gak tersedia (mis. halaman khusus) */ }
@@ -35,18 +36,15 @@
         }
     });
 
-    /* ---- (3) fallback inject buat Chrome jadul ----
-       Kalau content.js belum jalan di dunia manapun (marker DOM belum dipasang),
-       inject via <script src> → jalan di MAIN world di semua versi Chrome.
-       Marker DOM (data-msb-on) dipakai karena isolated world gak bisa liat window MAIN. */
+    /* ---- (3) fallback inject buat Chrome jadul ---- */
     function tryInject() {
         try {
-            if (document.documentElement && document.documentElement.dataset && document.documentElement.dataset.msbOn) return;   // sudah jalan di suatu dunia
+            if (document.documentElement && document.documentElement.dataset && document.documentElement.dataset.msbOn) return;
             const s = document.createElement('script');
             s.src = chrome.runtime.getURL('content.js');
             s.onload = () => s.remove();
             (document.head || document.documentElement).appendChild(s);
-        } catch (e) { /* gak bisa inject (halaman khusus) */ }
+        } catch (e) {}
     }
     if (document.documentElement) tryInject();
     else document.addEventListener('DOMContentLoaded', tryInject, { once: true });
