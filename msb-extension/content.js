@@ -1,9 +1,9 @@
 /* ============================================================
-   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v2.5.8
+   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v2.5.9
    Content script world:MAIN. Key diisi lewat POPUP (chrome.storage
    → bridge.js → postMessage) — berlaku di semua situs.
-   v2.5.8: jalur deteksi & penguji opsi DISINKRONKAN (collectOptions
-   dipakai keduanya) → opsi yang ke-detect pasti dijawab.
+   v2.5.9: opsi hasil deteksi awal DIPAKAI LANGSUNG pas menjawab
+   (gak di-deteksi ulang) — yang ke-detect pasti dijawab.
    ============================================================ */
 
 
@@ -21,6 +21,15 @@
     /* =========================================================================
        CONFIG — Backend utama = Gemini (key). Fallback = AI lokal Chrome.
        TANPA Puter.
+
+       CHANGELOG 2.5.9 (FIX STRUKTURAL — opsi gak di-deteksi ulang lagi):
+       - AKAR MASALAH: opsi yang BERHASIL ke-detect pas mencari soal, gak dibawa
+         ke proses jawab — proses jawab nge-deteksi ULANG pakai jalur berbeda yang
+         bisa gagal → "unknown | Options: 0" selamanya.
+       - FIX: opsi yang MENANGKAP root soal sekarang DIBAWA IKUT (srcOptions) dan
+         dipakai LANGSUNG pas dijawab — apapun metodenya (radio/class/huruf/sibling),
+         yang ke-detect PASTI dijawab. Log MULAI & inspect sekarang cetak versi
+         (v2.5.9) biar ketahuan instan kalau ada yang jalan versi lama.
 
        CHANGELOG 2.5.8 (FIX "unknown | Options: 0" FINAL — 2 jalur deteksi disinkronkan):
        - AKAR MASALAH: collectOptions (pencari soal) udah punya heuristik huruf+sibling,
@@ -369,6 +378,7 @@
     /* CACHE VERSIONING: ganti logika jawaban = naikin ini → cache lama auto-dibuang
        (jawaban lama yang salah gak kepake lagi). Harus ikut versi script. */
     const CACHE_VER = 'msb-v2.5.7';   // 🗑️ v2.5.7: jawaban cache era-deteksi-rusak dibuang total
+    const SCRIPT_VER = '2.5.9';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
 
     /* =========================================================================
        KUOTA / KEY STATE (MODE UNLIMITED)
@@ -542,10 +552,11 @@
         const site = matchSite();
         if (site && site.questionSelector) { const els = qa(site.questionSelector); if (els.length) return dedupeRoots(els); }
         const optionEls = collectOptions(document); const roots = new Map();
-        for (const el of optionEls) { const r = findQuestionRoot(el); if (r) roots.set(r, (roots.get(r) || 0) + 1); }
-        let list = [...roots.keys()]; if (list.length) return dedupeRoots(list);
-        return collectTextQuestions(document);
+        for (const el of optionEls) { const r = findQuestionRoot(el); if (r) { if (!roots.has(r)) roots.set(r, new Set()); roots.get(r).add(el); } }   // 🔗 v2.5.9: opsi penangkap root DIBAWA IKUT
+        if (roots.size) return dedupeRootPairs([...roots.entries()].map(([r, s]) => ({ root: r, srcOptions: [...s] })));
+        return dedupeRootPairs([...collectTextQuestions(document).map(r => ({ root: r, srcOptions: [] }))]);
     }
+    function dedupeRootPairs(list) { const out = []; for (const p of list) { const host = out.find(o => o.root.contains(p.root) || p.root.contains(o.root)); if (host) { host.srcOptions = [...new Set([...host.srcOptions, ...p.srcOptions])]; continue; } out.push(p); } return out; }
     function dedupeRoots(list) { const out = []; for (const r of list) { if (out.some(o => o.contains(r) || r.contains(o))) continue; out.push(r); } return out; }
     function collectTextQuestions(scope) {
         const site = matchSite();
@@ -613,9 +624,20 @@
         const ti = q('input[type="text"]:not([readonly]):not([disabled]), input[type="email"]:not([disabled]), input[type="number"]:not([disabled])', root); if (ti) return { type: 'text', multi: false, options: [], inputEl: ti, selectEl: null };
         return { type: 'unknown', multi: false, options: [], inputEl: null, selectEl: null };
     }
-    function extractQuestionContent(root) {
+    function extractQuestionContent(entry) {
+        const root = entry && entry.root ? entry.root : (entry || document.body);   // 🔗 v2.5.9: terima {root, srcOptions} ATAU root polos
         const result = { text: '', images: [], typeInfo: null, options: [] };
         result.typeInfo = detectQuestionType(root); result.text = getQuestionText(root); result.options = result.typeInfo.options;
+        // 🔗 v2.5.9: opsi yang MENANGKAP root ini pas deteksi awal → dipakai LANGSUNG.
+        //    Dulu di-deteksi ulang pakai jalur berbeda yang bisa gagal → "Options: 0" selamanya.
+        if ((!result.typeInfo.options || !result.typeInfo.options.length) && entry && entry.srcOptions && entry.srcOptions.length) {
+            const buildL = (list) => list.map((el, idx) => ({ idx, letter: String.fromCharCode(97 + idx), text: cleanOptText(getOptionText(el, root)), el, input: el.tagName === 'INPUT' ? el : null })).filter(o => o.text);
+            const first = entry.srcOptions[0];
+            const isInput = first && first.tagName === 'INPUT';
+            const multi = isInput ? first.type === 'checkbox' : CONFIG.MULTI_HINT.test(result.text || '');
+            const ti = { type: isInput ? (multi ? 'checkbox' : 'radio') : (multi ? 'checkbox' : 'div'), multi, options: buildL(entry.srcOptions), inputEl: null, selectEl: null };
+            if (ti.options.length >= 2) { result.typeInfo = ti; result.options = ti.options; log('🔗 opsi hasil deteksi awal DIPAKAI LANGSUNG:', ti.options.length, '(' + ti.type + ')'); }
+        }
         // 🔎 ROOT EXPANSION (v2.5.6): UI baru (Wayground/Quizizz rebrand dll) naruh tombol
         //    jawaban di kontainer TERPISAH dari soal → root gak punya opsi (Options: 0).
         //    Naik ke induk bertahap sampai opsi ketemu, teks soal tetep dari root asli.
@@ -1335,12 +1357,12 @@
         const qs = detectQuestions(); if (!qs.length) { toast('Tidak ada soal terdeteksi', 1500); return; }
         if (!geminiKeys().length && !CONFIG.GROQ_API_KEY && !CONFIG.OPENROUTER_API_KEY && !localAIReady()) toast('Gak ada backend → isi Groq key / Gemini key', 5000);   // v2.5.8: gak nyesek mode Groq lagi
         state.busy = true; state.aiCallCount = 0;
-        log('=== MULAI ===  Total soal:', qs.length, '| backend:', CONFIG.AI_BACKEND, '| gemini keys:', geminiKeys().length, `(hidup: ${liveGeminiKeys().live.length})`, '| openrouter:', CONFIG.OPENROUTER_API_KEY ? 'ada' : 'kosong', '| local:', localAIReady());
+        log('=== MULAI v' + SCRIPT_VER + ' ===  Total soal:', qs.length, '| backend:', CONFIG.AI_BACKEND, '| gemini keys:', geminiKeys().length, `(hidup: ${liveGeminiKeys().live.length})`, '| openrouter:', CONFIG.OPENROUTER_API_KEY ? 'ada' : 'kosong', '| local:', localAIReady());
         if (CONFIG.GEMINI_API_KEY) await getGeminiModelCandidates();
         state.database = await readDB(state.blobId);
         let ok = 0, fail = 0, warn = 0, imgOK = 0; const newAI = {};
         for (let i = 0; i < qs.length; i++) {
-            const root = qs[i]; const content = extractQuestionContent(root); const hash = content.text ? hashQ(content.text) : null; const hasImg = content.images.length > 0;
+        const root = qs[i].root; const content = extractQuestionContent(qs[i]); const hash = content.text ? hashQ(content.text) : null; const hasImg = content.images.length > 0;
             log(`[${i + 1}/${qs.length}] Tipe: ${content.typeInfo.type} | Options: ${content.options.length} | Imgs: ${content.images.length}`);
             if (content.typeInfo.type === 'unknown') { addMark(root, 'fail'); fail++; continue; }
             if (hash && state.database[hash]) { const d = state.database[hash]; if (applyAnswer(root, d.answer, content.typeInfo)) { addMark(root, 'ok'); ok++; } else { addMark(root, 'fail'); fail++; } continue; }
@@ -1496,7 +1518,7 @@
         },
         copyRoom: () => { navigator.clipboard.writeText(state.blobId); toast('Room ID dicopy!', 1500); },
         rebuild: () => { state.lastBody = null; ensureWidget(); },
-        inspect: () => { const qs = detectQuestions(); console.log('=== INSPECT ===  Soal:', qs.length, '| backend:', CONFIG.AI_BACKEND, '| key:', CONFIG.GEMINI_API_KEY ? 'ada' : 'kosong', '| local:', localAIReady()); if (!qs.length) return 'no questions'; const c = extractQuestionContent(qs[0]); console.log('Tipe:', c.typeInfo.type, '| Options:', c.options.length, '| Images:', c.images.length); console.log('Teks:', c.text.substring(0, 200)); return c; }
+        inspect: () => { const qs = detectQuestions(); console.log('=== INSPECT v' + SCRIPT_VER + ' ===  Soal:', qs.length, '| backend:', CONFIG.AI_BACKEND, '| key:', CONFIG.GEMINI_API_KEY ? 'ada' : 'kosong', '| local:', localAIReady()); if (!qs.length) return 'no questions'; const c = extractQuestionContent(qs[0]); console.log('Tipe:', c.typeInfo.type, '| Options:', c.options.length, '| Images:', c.images.length); console.log('Teks:', c.text.substring(0, 200)); return c; }
     };
 
     /* Sinkron key dari extension popup (chrome.storage → bridge.js → postMessage).
