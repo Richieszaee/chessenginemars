@@ -1,9 +1,9 @@
 /* ============================================================
-   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v2.5.9
+   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v2.6.0
    Content script world:MAIN. Key diisi lewat POPUP (chrome.storage
    → bridge.js → postMessage) — berlaku di semua situs.
-   v2.5.9: opsi hasil deteksi awal DIPAKAI LANGSUNG pas menjawab
-   (gak di-deteksi ulang) — yang ke-detect pasti dijawab.
+   v2.6.0: MODE QUALITY — Gemini flash penuh (paling pintar) utama,
+   turun otomatis flash-lite → Groq → lokal. Opsi terdeteksi = dijawab.
    ============================================================ */
 
 
@@ -21,6 +21,15 @@
     /* =========================================================================
        CONFIG — Backend utama = Gemini (key). Fallback = AI lokal Chrome.
        TANPA Puter.
+
+       CHANGELOG 2.6.0 (MODE QUALITY — AI YANG PALING PINTAR DULU):
+       - Route baru: GEMINI FLASH PENUH (model gratis paling pintar) jadi UTAMA
+         buat SEMUA soal — teks & gambar. Pas kuota Flash mentok (~20/hari),
+         otomatis turun: Flash-Lite (~500/hari) → Groq gpt-oss (1.000/hari) → lokal.
+       - GEMINI_QUALITY_FIRST: true di CONFIG — true = pinter dulu (default),
+         false = balik hemat (flash-lite dulu, kuota gede).
+       - Alasan: keluhan akurasi = kualitas model, bukan cuma prompt. Flash penuh
+         jauh lebih teliti dari gpt-oss-120b & flash-lite di soal nalar/PPKn.
 
        CHANGELOG 2.5.9 (FIX STRUKTURAL — opsi gak di-deteksi ulang lagi):
        - AKAR MASALAH: opsi yang BERHASIL ke-detect pas mencari soal, gak dibawa
@@ -367,6 +376,7 @@
         MIN_APPLY_SCORE: 60,
         MIN_AI_CONFIDENCE: 40,
         VERIFY_BELOW: 95,              // 👈 confidence di bawah ini → jawaban DIVERIFIKASI ulang sebelum diklik (v2.5.7: 90→95, hampir semua dicek)
+        GEMINI_QUALITY_FIRST: true,    // 🧠 v2.6.0: true = Gemini FLASH PENUH dulu (paling pintar, ~20/hari → auto turun ke flash-lite → Groq). false = hemat (flash-lite dulu)
 
         MULTI_HINT: /pilih\s*semua|semua\s*yang|select\s*all|all\s*that\s*apply|more\s*than\s*one|lebih\s*dari\s*satu|multiple\s*answer|pilihan\s*ganda\s*kompleks/i
     };
@@ -377,8 +387,8 @@
 
     /* CACHE VERSIONING: ganti logika jawaban = naikin ini → cache lama auto-dibuang
        (jawaban lama yang salah gak kepake lagi). Harus ikut versi script. */
-    const CACHE_VER = 'msb-v2.5.7';   // 🗑️ v2.5.7: jawaban cache era-deteksi-rusak dibuang total
-    const SCRIPT_VER = '2.5.9';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
+    const CACHE_VER = 'msb-v2.6.0';   // 🗑️ jawaban era Groq-diurnalkan dibuang — Flash penuh jawab ulang
+    const SCRIPT_VER = '2.6.0';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
 
     /* =========================================================================
        KUOTA / KEY STATE (MODE UNLIMITED)
@@ -825,9 +835,9 @@
         if (/flash-lite/.test(name)) s += 40;                   // kuota gratis terbesar di rumpun gemini
         else if (/gemma/.test(name)) s += 30;                   // gemma: gratis beneran, 14k/hari
         else if (/flash/.test(name)) s += 25;                   // flash: cuma ~20/hari — cadangan
-        if (hasImg) {                                           // 👁️ soal BERGAMBAR: prioritas berubah!
-            if (/flash/.test(name) && !/lite/.test(name)) s += 60;   // flash penuh = multimodal PASTI
-            if (/lite/.test(name)) s -= 30;                          // lite kadang gak support image input
+        if (hasImg || CONFIG.GEMINI_QUALITY_FIRST) {            // 👁️ gambar / 🧠 MODE QUALITY (v2.6.0): flash PENUH duluan!
+            if (/flash/.test(name) && !/lite/.test(name)) s += 60;   // flash penuh = paling pintar + multimodal
+            if (/lite/.test(name)) s -= 30;                          // lite = model paling ringan
         }
         if (/(pro|ultra)/.test(name)) s -= 1000;                // kuota gratis 0 → skip total
         if (/(preview|exp|thinking)/.test(name)) s -= 15;       // eksperimental → discount dikit
@@ -1168,8 +1178,8 @@
 
         if (CONFIG.AI_BACKEND === 'groq') {
             // ⭐ MODE GROQ UTAMA — fallback cepat: Gemini → lokal (tanpa provider yang pernah macet)
-            log('🟢 Route: SEMUANYA GROQ' + (hasImg ? ' — 👁️ gambar: Groq vision llama-4 dulu' : ' — gpt-oss-120b') + ' · fallback Gemini → lokal');
-            let r = await tryGroq() || await tryGemini();
+            log('🧠 Route: QUALITY — Gemini flash (paling pintar) dulu' + (hasImg ? ' 👁️ vision' : '') + ' → turun otomatis: flash-lite → Groq → lokal');
+            let r = await tryGemini() || await tryGroq();
             if (!r) r = await tryLocal();
             r = await maybeVerify(content, r);
             return r || { error: 'Groq & fallback gagal — cek msb.status()' };
