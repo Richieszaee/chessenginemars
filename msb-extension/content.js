@@ -1,8 +1,9 @@
 /* ============================================================
-   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v2.5.5
+   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v2.5.6
    Content script world:MAIN. Key diisi lewat POPUP (chrome.storage
    → bridge.js → postMessage) — berlaku di semua situs.
-   v2.5.5: heuristik grup sibling — opsi polos apapun class-nya kebaca.
+   v2.5.6: root expansion — opsi di luar kontainer soal tetap kebaca
+   (Wayground/Quizizz UI baru) · sibling heuristic · fullscreen fix.
    ============================================================ */
 
 
@@ -20,6 +21,15 @@
     /* =========================================================================
        CONFIG — Backend utama = Gemini (key). Fallback = AI lokal Chrome.
        TANPA Puter.
+
+       CHANGELOG 2.5.6 (FIX "gak dijawab" di Quizizz/Wayground UI baru — opsi di luar kontainer soal):
+       - PENYEBAB: UI baru Wayground (Quizizz rebrand) naruh TOMBOL JAWABAN di kontainer
+         TERPISAH dari elemen soal → root soal ke-detect tapi isinya gak ada opsi
+         (Options: 0 → unknown → gak pernah nanya AI).
+       - FIX ROOT EXPANSION: kalau opsi = 0, root dinaikkan bertahap ke induk
+         (maks 5 tingkat) sampai opsi ketemu → teks soal + opsi disatukan.
+       - Selector opsi nambah pola UI baru: data-testid choice/answer, button[class*=choice],
+         aria-label pilih/jawaban.
 
        CHANGELOG 2.5.5 (FIX "Tipe: unknown | Options: 0" — opsi gak kebaca di situs tertentu):
        - NEW HEURISTIK GRUP SIBLING: kalau semua metode gagal, opsi dicari dari POLA
@@ -478,7 +488,7 @@
         const sels = ['input[type="radio"]:not([disabled])', 'input[type="checkbox"]:not([disabled])', '[role="radio"]:not([aria-disabled="true"])', '[role="checkbox"]:not([aria-disabled="true"])'];
         let els = qa(sels.join(','), scope);
         // 🇮🇩 UNIVERSAL CBT (v2.5.2): class Indonesia + opsi polos berhuruf/bernomor
-        qa('[class*="option" i]:not([class*="options" i]), [class*="answer" i]:not([class*="answers" i]), [class*="choice" i], [data-testid*="option" i], button.option, [class*="jawaban" i], [class*="pilihan" i], [class*="opsi" i], [class*="pilgan" i]', scope).forEach(d => { if (isClickableOption(d)) els.push(d); });
+        qa('[class*="option" i]:not([class*="options" i]), [class*="answer" i]:not([class*="answers" i]), [class*="choice" i]:not([class*="choices" i]), [data-testid*="option" i], [data-testid*="choice" i], [data-testid*="answer" i], button.option, button[class*="choice" i], [aria-label*="pilih" i], [aria-label*="jawab" i], [class*="jawaban" i], [class*="pilihan" i], [class*="opsi" i], [class*="pilgan" i]', scope).forEach(d => { if (isClickableOption(d)) els.push(d); });
         if (!els.length) {   // platform CBT custom tanpa radio → kenali div/span/li/td yang teksnya "a. xxx" / "1) xxx"
             qa('div,span,li,td,a,button', scope).forEach(d => {
                 const t = (d.innerText || '').trim();
@@ -579,6 +589,16 @@
     function extractQuestionContent(root) {
         const result = { text: '', images: [], typeInfo: null, options: [] };
         result.typeInfo = detectQuestionType(root); result.text = getQuestionText(root); result.options = result.typeInfo.options;
+        // 🔎 ROOT EXPANSION (v2.5.6): UI baru (Wayground/Quizizz rebrand dll) naruh tombol
+        //    jawaban di kontainer TERPISAH dari soal → root gak punya opsi (Options: 0).
+        //    Naik ke induk bertahap sampai opsi ketemu, teks soal tetep dari root asli.
+        let expand = root; let tries = 0;
+        while ((!result.typeInfo.options || result.typeInfo.options.length === 0) && tries < 5 && expand && expand.parentElement && expand.parentElement !== document.body) {
+            expand = expand.parentElement;
+            const ti2 = detectQuestionType(expand);
+            if (ti2.options && ti2.options.length > 0) { result.typeInfo = ti2; result.options = ti2.options; log('🔎 root di-expand ke induk (+' + (tries + 1) + ') → opsi ketemu:', ti2.options.length); }
+            tries++;
+        }
         const seen = new Set();
         qa('img', root).forEach(img => {
             const src = img.src || img.getAttribute('data-src'); if (!src || seen.has(src)) return;
