@@ -1,8 +1,8 @@
 /* ============================================================
-   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v2.5.4
+   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v2.5.5
    Content script world:MAIN. Key diisi lewat POPUP (chrome.storage
    → bridge.js → postMessage) — berlaku di semua situs.
-   v2.5.4: bola ikut masuk fullscreen (Quizizz/Wayground gak bikin bola ilang).
+   v2.5.5: heuristik grup sibling — opsi polos apapun class-nya kebaca.
    ============================================================ */
 
 
@@ -20,6 +20,14 @@
     /* =========================================================================
        CONFIG — Backend utama = Gemini (key). Fallback = AI lokal Chrome.
        TANPA Puter.
+
+       CHANGELOG 2.5.5 (FIX "Tipe: unknown | Options: 0" — opsi gak kebaca di situs tertentu):
+       - NEW HEURISTIK GRUP SIBLING: kalau semua metode gagal, opsi dicari dari POLA
+         VISUAL — 2-6 elemen kembar sejajar (tag & class sama, teks pendek <120,
+         isinya beda-beda) di luar nav/header/footer → itu opsi pilihan ganda,
+         apapun class-nya. Buat situs quiz/CBT yang render opsi polos total.
+       - Guard anti-salah-tangkap: skip di dalam nav/header/footer/menu, skip kalau
+         ada input di dalam, skip teks kosong/panjang/duplikat.
 
        CHANGELOG 2.5.4 (FIX BOLA ILANG PAS GAME QUIZIZZ/WAYGROUND MULAI):
        - PENYEBAB: Quizizz/Wayground masuk MODE FULLSCREEN pas soal mulai muncul.
@@ -477,6 +485,22 @@
                 if (!t || t.length > 120 || d.querySelector('input,select,textarea,iframe')) return;
                 if (/^([a-eA-E]|1?[0-9])[\.\)\:]\s*\S/.test(t) && ![...d.children].some(c => /^([a-eA-E]|1?[0-9])[\.\)\:]/.test((c.innerText || '').trim()))) els.push(d);
             });
+        }
+        if (!els.length) {   // 🧩 v2.5.5: opsi polos TANPA huruf — grup sibling seragam 2-6 elemen (pola visual)
+            let best = null;
+            qa('div,ul,ol,tbody,section', scope).forEach(parent => {
+                if (parent.closest('nav,header,footer,aside,[role="navigation"],[role="menubar"],[role="tablist"]')) return;
+                const kids = [...parent.children].filter(k => !k.querySelector('input,select,textarea,iframe'));
+                if (kids.length < 2 || kids.length > 6) return;
+                if (new Set(kids.map(k => k.tagName)).size > 1) return;
+                const texts = kids.map(k => (k.innerText || '').trim());
+                if (texts.some(t => !t || t.length > 120)) return;
+                if (new Set(texts).size !== texts.length) return;
+                const c0 = (kids[0].className || '').toString();
+                if (!kids.every(k => (k.className || '').toString() === c0)) return;
+                if (!best || kids.length > best.length) best = kids;
+            });
+            if (best) { best.forEach(k => els.push(k)); log('🧩 opsi polos ke-detect (grup sibling seragam):', best.length); }
         }
         return els;
     }
