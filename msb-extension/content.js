@@ -1,9 +1,10 @@
 /* ============================================================
-   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v2.6.6
+   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v2.7.0
    Content script world:MAIN. Key diisi lewat POPUP (chrome.storage
    → bridge.js → postMessage) — berlaku di semua situs.
-   v2.6.6: Llama 4 ANTI-NGAWUR — reasoning high, self-check sebelum
-   jawab, temperature 0.05. Groq utama tanpa gpt-oss.
+   v2.7.0: FOKUS GAMBAR + MCQ MOODLE/CBT — soal gambar → Gemini Flash
+   (vision terbaik) dulu; verifikasi silang beda keluarga model;
+   prompt MCQ cocok-kan huruf ke opsi.
    ============================================================ */
 
 
@@ -30,6 +31,16 @@
        - Semua mode lain (quality/gemma/fast) tetap tersedia di dropdown popup.
        - Groq sendiri tetap pakai otak penuh: prompt tutor Kurikulum Merdeka +
          reasoning medium (sudah sejak v2.5.3).
+
+       CHANGELOG 2.7.0 (FOKUS: JAGO GAMBAR + MULTIPLE CHOICE MOODLE/CBT):
+       - 👁️ SOAL BERGAMBAR → Gemini Flash DULU (vision terbaik yang gratis) —
+         baru Groq Llama-4 Scout (juga vision). Teks doang → tetap Groq dulu.
+       - 🔀 VERIFIKASI SILANG: jawaban dari Llama dicek oleh Gemini, jawaban dari
+         Gemini dicek oleh Llama (model beda keluarga = salah-nya gak nyebarkan).
+       - 📝 Prompt MCQ: huruf jawaban WAJIB cocok salah satu opsi; kalau ada gambar,
+         jawaban BERDASARKAN isi gambar.
+       - Moodle/CBT: deteksi radio udah aman sejak v2.6.4 (radio gak kebuang,
+         Benar/Salah jadi opsi, profile alazhar33 aktif).
 
        CHANGELOG 2.6.6 (LLAMA 4 ANTI-NGAWUR):
        - Llama 4 (Scout/Maverick) dipaksa mikir DALAM: reasoning_effort = 'high'
@@ -449,8 +460,8 @@
 
     /* CACHE VERSIONING: ganti logika jawaban = naikin ini → cache lama auto-dibuang
        (jawaban lama yang salah gak kepake lagi). Harus ikut versi script. */
-    const CACHE_VER = 'msb-v2.6.6';   // 🗑️ jawaban era reasoning-medium dibuang → Llama high jawab ulang
-    const SCRIPT_VER = '2.6.6';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
+    const CACHE_VER = 'msb-v2.7.0';   // 🗑️ prompt MCQ/vision berubah → semua ditanya ulang
+    const SCRIPT_VER = '2.7.0';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
 
     /* =========================================================================
        KUOTA / KEY STATE (MODE UNLIMITED)
@@ -835,7 +846,7 @@
         let p = `You are an expert exam solver. Answer ACCURATELY based on your knowledge. If truly uncertain, still pick the MOST LIKELY option.\n\n`;
         if (hasImg) p += `⚠️ ${content.images.length} image(s) attached. READ THE IMAGES CAREFULLY first.\n\n`;
         p += `=== QUESTION TEXT ===\n${content.text || '(no text — see image)'}\n`;
-        p += `\n=== TIPS ===\n- Read ALL options first, eliminate the obviously wrong ones.\n- If the question contains "NOT", "kecuali", "except", "yang BUKAN", "salah" → choose the option that does NOT fit.\n- Beware of options that are true statements but do NOT answer the question.`;
+        p += `\n=== TIPS ===\n- Read ALL options first, eliminate the obviously wrong ones.\n- If the question contains "NOT", "kecuali", "except", "yang BUKAN", "salah" → choose the option that does NOT fit.\n- Beware of options that are true statements but do NOT answer the question.\n- Multiple choice: your answer letter MUST correspond to exactly ONE listed option. Re-check the mapping before answering.\n- If an image is attached, base your answer on what is VISIBLE in the image, combined with the question text.`;
         const strictTail = `\n\n=== OUTPUT FORMAT (STRICT) ===\nLine 1: ONLY the answer (letter or exact choice text) — NOTHING else on this line\nLine 2: confidence as a number 0-100\nLine 3: one short reason\nRules: NO greeting, NO explanation before line 1, NO markdown (**, *, backticks), NO "Answer:" prefix. Start line 1 directly with the answer.\n`;
         if (t.type === 'radio' || t.type === 'div') {
             p += `\n=== TYPE: SINGLE CHOICE — pick exactly ONE ===\nOPTIONS:\n`;
@@ -1246,7 +1257,10 @@
             if (state.aiCallCount >= CONFIG.MAX_AI_CALLS) return r;
             const vc = { ...c, __verify: r.answer };
             log(`🔍 Verifikasi (confidence ${r.confidence} < ${CONFIG.VERIFY_BELOW}): cek ulang jawaban "${r.answer}"`);
-            const v = await tryGroq(vc) || await tryGemini(vc) || await tryCerebras(vc) || await tryGithub(vc);
+            // 🔀 VERIFIKASI SILANG (v2.7.0): pakai keluarga model BERBEDA dari yang menjawab
+            const fromGroq = r.model && /llama|groq|qwen|compound/i.test(r.model);
+            const v = fromGroq ? (await tryGemini(vc) || await tryGroq(vc) || await tryCerebras(vc) || await tryGithub(vc))
+                               : (await tryGroq(vc) || await tryGemini(vc) || await tryCerebras(vc) || await tryGithub(vc));
             if (v && v.answer && norm(String(v.answer)) !== norm(String(r.answer))) {
                 log(`⚠️ Verifikasi BEDA: "${r.answer}" → "${v.answer}" (dipakai hasil verifikasi)`);
                 return { ...r, answer: v.answer, confidence: Math.max(r.confidence || 50, v.confidence || 75), verified: true };
@@ -1258,8 +1272,9 @@
         if (CONFIG.AI_BACKEND === 'groq') {
             // ⭐ MODE GROQ UTAMA — fallback cepat: Gemini → lokal (tanpa provider yang pernah macet)
             const mode = CONFIG.AI_MODE || 'groq';
-            log('🎛️ Route [' + mode + ']: ' + (mode === 'groq' ? 'Groq gpt-oss dulu (kayak dulu) → pinter: Flash → Gemma 27B → lite' : mode === 'gemma' ? 'Gemma 3 27B (pinter, 14.4k/hari) dulu' : mode === 'fast' ? 'Flash-Lite (ngebut) dulu' : 'Flash (paling pintar) → Gemma 27B → lite') + (hasImg ? ' 👁️ vision' : '') + ' → fallback otomatis');
-            let r = (mode === 'groq') ? (await tryGroq() || await tryGemini()) : (await tryGemini() || await tryGroq());
+            log('🎛️ Route [' + mode + ']: ' + (hasImg ? '👁️ GAMBAR → Gemini Flash (vision terbaik) dulu → Groq Llama-4 Scout' : mode === 'gemma' ? 'Gemma 3 27B (pinter, 14.4k/hari) dulu' : mode === 'fast' ? 'Flash-Lite (ngebut) dulu' : 'Groq Llama-4 Scout dulu (vision ✓) → Flash → lite') + ' → fallback otomatis + verifikasi silang');
+            // 👁️ v2.7.0: gambar → Gemini dulu (vision terbaik); teks → tetap Groq dulu
+            let r = hasImg ? (await tryGemini() || await tryGroq()) : ((mode === 'groq') ? (await tryGroq() || await tryGemini()) : (await tryGemini() || await tryGroq()));
             if (!r) r = await tryLocal();
             r = await maybeVerify(content, r);
             return r || { error: 'Groq & fallback gagal — cek msb.status()' };
