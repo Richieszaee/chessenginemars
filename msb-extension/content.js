@@ -1,9 +1,9 @@
 /* ============================================================
-   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v2.7.2
+   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v2.7.3
    Content script world:MAIN. Key diisi lewat POPUP (chrome.storage
    → bridge.js → postMessage) — berlaku di semua situs.
-   v2.7.2: OPSI JAWABAN BERGAMBAR didukung — gambar tiap opsi dikirim
-   berlabel per huruf (GAMBAR OPSI A/B/C/D) → AI pilih hurufnya.
+   v2.7.3: key kosong gak senyap lagi — console jelas bilang isi key
+   di popup. Deteksi radio/opsi/bergambar sudah beres.
    ============================================================ */
 
 
@@ -30,6 +30,12 @@
        - Semua mode lain (quality/gemma/fast) tetap tersedia di dropdown popup.
        - Groq sendiri tetap pakai otak penuh: prompt tutor Kurikulum Merdeka +
          reasoning medium (sudah sejak v2.5.3).
+
+       CHANGELOG 2.7.3 (KEY KOSONG GAK DIAM-DIAM LAGI):
+       - 🐛 Dulu: key Groq kosong → provider di-skip SENYAP → cuma keliatan "fail"
+         tanpa penjelasan (log user: radio 4 opsi terdeteksi tapi gak ada 🔹 coba).
+       - FIX: key kosong sekarang jelas di console: "🔑 Groq: key KOSONG — klik ikon
+         extension, isi Groq key di popup". Timeout 429/401 juga tetap dicatat.
 
        CHANGELOG 2.7.2 (OPSI JAWABAN BERUPA GAMBAR — A/B/C/D itu gambar):
        - 🖼️ NEW: soal yang OPSINYA gambar (mis. ikon toolbar, pilihan bergambar) —
@@ -480,7 +486,7 @@
     /* CACHE VERSIONING: ganti logika jawaban = naikin ini → cache lama auto-dibuang
        (jawaban lama yang salah gak kepake lagi). Harus ikut versi script. */
     const CACHE_VER = 'msb-v2.7.2';   // 🗑️ prompt MCQ/vision berubah → semua ditanya ulang
-    const SCRIPT_VER = '2.7.2';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
+    const SCRIPT_VER = '2.7.3';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
 
     /* =========================================================================
        KUOTA / KEY STATE (MODE UNLIMITED)
@@ -1271,8 +1277,8 @@
     async function askAI(content) {
         const hasImg = content.images.length > 0;
         const mk = (label, fn, needKey) => async () => {
-            if (keyState.dead[label]) return null;   // udah ditandai mati hari ini → skip total
-            if (needKey && !needKey()) return null;
+            if (keyState.dead[label]) { log('⛔ ' + label + ' dimatikan hari ini (gagal berulang) — msb.resetQuota() buat reset'); return null; }
+            if (needKey && !needKey()) { log('🔑 ' + label + ': key KOSONG — klik ikon extension, isi key di popup, lalu refresh halaman'); return null; }
             const r = await fn(content);
             if (r && !r.error) return r;
             log('⚠️', label + ':', r?.error); return null;
