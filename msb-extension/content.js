@@ -1,9 +1,9 @@
 /* ============================================================
-   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v2.5.6
+   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v2.5.7
    Content script world:MAIN. Key diisi lewat POPUP (chrome.storage
    → bridge.js → postMessage) — berlaku di semua situs.
-   v2.5.6: root expansion — opsi di luar kontainer soal tetap kebaca
-   (Wayground/Quizizz UI baru) · sibling heuristic · fullscreen fix.
+   v2.5.7: akurasi — cache beracun dibuang · tombol UI difilter dari
+   opsi · teks soal bersih dari teks opsi · verify 95.
    ============================================================ */
 
 
@@ -21,6 +21,16 @@
     /* =========================================================================
        CONFIG — Backend utama = Gemini (key). Fallback = AI lokal Chrome.
        TANPA Puter.
+
+       CHANGELOG 2.5.7 (AKURASI LEVEL 3 — jawaban gak random lagi):
+       - 🗑️ CACHE BERACUN DIBUANG: jawaban yang ke-save di era deteksi rusak (v2.5.2-2.5.5)
+         masih dipakai ulang → CACHE_VER baru → semua jawaban lama ditanya ulang.
+       - 🧹 FILTER TOMBOL UI: tombol non-jawaban (Skip/Next/Lanjut/50-50/Bonus/Submit/
+         Lapor dll) gak lagi masuk daftar opsi → AI gak tertipu pilih "tombol game",
+         dan klik jawaban gak nyasar ke tombol UI.
+       - 📖 TEKS SOAL BERSIH: teks soal sekarang DIKURANGI teks opsi (dulu opsi ikut
+         kebawa di teks soal → AI bingung dobel baca, jawabannya keliatan random).
+       - 🔍 VERIFY_BELOW 90→95: hampir semua jawaban dicek ulang sebelum diklik.
 
        CHANGELOG 2.5.6 (FIX "gak dijawab" di Quizizz/Wayground UI baru — opsi di luar kontainer soal):
        - PENYEBAB: UI baru Wayground (Quizizz rebrand) naruh TOMBOL JAWABAN di kontainer
@@ -337,7 +347,7 @@
         MAX_IMAGE_KB: 800,
         MIN_APPLY_SCORE: 60,
         MIN_AI_CONFIDENCE: 40,
-        VERIFY_BELOW: 90,              // 👈 confidence di bawah ini → jawaban DIVERIFIKASI ulang sebelum diklik (v2.5.2: 85→90)
+        VERIFY_BELOW: 95,              // 👈 confidence di bawah ini → jawaban DIVERIFIKASI ulang sebelum diklik (v2.5.7: 90→95, hampir semua dicek)
 
         MULTI_HINT: /pilih\s*semua|semua\s*yang|select\s*all|all\s*that\s*apply|more\s*than\s*one|lebih\s*dari\s*satu|multiple\s*answer|pilihan\s*ganda\s*kompleks/i
     };
@@ -348,7 +358,7 @@
 
     /* CACHE VERSIONING: ganti logika jawaban = naikin ini → cache lama auto-dibuang
        (jawaban lama yang salah gak kepake lagi). Harus ikut versi script. */
-    const CACHE_VER = 'msb-v2.5.2';
+    const CACHE_VER = 'msb-v2.5.7';   // 🗑️ v2.5.7: jawaban cache era-deteksi-rusak dibuang total
 
     /* =========================================================================
        KUOTA / KEY STATE (MODE UNLIMITED)
@@ -512,6 +522,10 @@
             });
             if (best) { best.forEach(k => els.push(k)); log('🧩 opsi polos ke-detect (grup sibling seragam):', best.length); }
         }
+        // 🧹 v2.5.7: buang tombol UI (bukan jawaban) + duplikat — biar AI & klik gak nyasar
+        const UI_WORD_RE = /^(skip|next|prev(ious)?|submit|kirim|lanjut(berikutnya)?|mulai|start|exit|keluar|quit|report|lapor(hilang)?|hint|bantuan|50\s*\/?\s*50|power\s*up|bonus|erase|remove|hapus|check|periksa|timer|waktu|score|skor|poin(t)?s?|streak|combo|play|main lagi?|join|gabung|ready|siap|lobby|leave|cancel|batal|close|tutup|reload|refresh|help|settings|pengaturan|fullscreen|layar\s*penuh|volume|suara|mute|game\s*over|menang|kalah|benar|salah|welcome|selamat\s*datang|logo|quizizz|wayground|menu|home|beranda|dashboard|profil|logout|keluar\s*akun|\d{1,2}\s*\/\s*\d{1,2})$/i;
+        const seenT = new Set();
+        els = els.filter(el => { const t = (el.innerText || '').trim(); const k = el.tagName + '|' + t; if (seenT.has(k)) return false; if (!t || t.length > 120 || UI_WORD_RE.test(t)) return false; seenT.add(k); return true; });
         return els;
     }
     function detectQuestions() {
@@ -598,6 +612,18 @@
             const ti2 = detectQuestionType(expand);
             if (ti2.options && ti2.options.length > 0) { result.typeInfo = ti2; result.options = ti2.options; log('🔎 root di-expand ke induk (+' + (tries + 1) + ') → opsi ketemu:', ti2.options.length); }
             tries++;
+        }
+        // 📖 v2.5.7: teks soal = root asli MINUS elemen opsi (dulu teks opsi ikut nempel di
+        //    teks soal → AI baca dobel → jawabannya keliatan random). Teks penuh tetap dipakai.
+        if (result.options && result.options.length) {
+            try {
+                const optTexts = result.options.map(o => norm(((o.el || o.input) && (o.el || o.input).innerText) || o.text || ''));
+                const c2 = root.cloneNode(true);
+                c2.querySelectorAll('input,select,textarea,button,[class*="option" i],[class*="answer" i],[role="radio"],[role="checkbox"],svg,img,[class*="icon" i]').forEach(n => n.remove());
+                [...c2.querySelectorAll('div,span,li,td,a,p,h1,h2,h3,h4,h5,h6')].forEach(n => { const t = norm(n.innerText || ''); if (t && optTexts.includes(t)) n.remove(); });
+                const t2 = cleanText(c2.innerText);
+                if (t2.length > 5) result.text = t2;
+            } catch (e) {}
         }
         const seen = new Set();
         qa('img', root).forEach(img => {
