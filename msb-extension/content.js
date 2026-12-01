@@ -1,10 +1,9 @@
 /* ============================================================
-   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v2.6.4
+   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v2.6.5
    Content script world:MAIN. Key diisi lewat POPUP (chrome.storage
    → bridge.js → postMessage) — berlaku di semua situs.
-   v2.6.4: FIX regression deteksi — radio input gak kebuang filter,
-   Benar/Salah jadi opsi lagi, jalur profile-situs konsisten, +profile
-   alazhar33 (infinityfree dll). Groq utama.
+   v2.6.5: Groq TANPA gpt-oss — Llama 4 Scout utama (pinter+vision),
+   maverick → compound → qwen. Fallback Gemini → lite → lokal.
    ============================================================ */
 
 
@@ -31,6 +30,15 @@
        - Semua mode lain (quality/gemma/fast) tetap tersedia di dropdown popup.
        - Groq sendiri tetap pakai otak penuh: prompt tutor Kurikulum Merdeka +
          reasoning medium (sudah sejak v2.5.3).
+
+       CHANGELOG 2.6.5 (GROQ TANPA GPT-OSS — Llama 4 jadi model utama):
+       - Model Groq diganti: gpt-oss-120b/20b DILARANG (permintaan user) → utama =
+         meta-llama/llama-4-scout (pinter + VISION!), lalu llama-4-maverick →
+         groq/compound-mini → qwen. Filter pengaman: gpt-oss gak pernah kepanggil
+         walau katalog ngerelin.
+       - Bonus: utama sekarang multimodal → soal BERGAMBAR bisa kejawab langsung
+         di Groq tanpa fallback ke Gemini.
+       - CACHE_VER baru → jawaban era gpt-oss ditanya ulang ke Llama 4.
 
        CHANGELOG 2.6.4 (FIX REGRESSION DETEKSI — Moodle/alazhar33 & soal Benar-Salah):
        - 🐛 BUG #1 (BIANG KEROK "Options: 0" SEJAK v2.5.7!): filter tombol UI ngebuang
@@ -399,7 +407,7 @@
 
         /* ---- Backend gratis pengganti Pollinations (semua OpenAI-compatible, key GRATIS) ---- */
         GROQ_API_KEY: '',              // ⭐ UTAMA: GRATIS https://console.groq.com/keys — gpt-oss-120b: 1.000 req/hari, 30/menit, tanpa kartu
-        GROQ_MODELS: ['openai/gpt-oss-120b', 'openai/gpt-oss-20b', 'groq/compound-mini', 'qwen/qwen3.8-27b'],   // ✅ LIVE Nov 2026 — llama-3.x dipensiunkan Groq 16 Agu 2026 (itu sebabnya 404 kemarin)
+        GROQ_MODELS: ['meta-llama/llama-4-scout-17b-16e-instruct', 'meta-llama/llama-4-maverick-17b-128e-instruct', 'groq/compound-mini', 'qwen/qwen3.8-27b'],   // 🚫 gpt-oss (v2.6.5: user minta TANPA gpt-oss) — Llama 4 Scout/Maverick: pinter + bisa vision
         GROQ_VISION_MODELS: ['meta-llama/llama-4-scout-17b-16e-instruct', 'meta-llama/llama-4-maverick-17b-128e-instruct'],   // 👁️ model VISION Groq (bisa baca gambar, multimodal)
         CEREBRAS_API_KEY: '',          // GRATIS di https://cloud.cerebras.ai — 1 juta token/hari, 30 req/menit
         CEREBRAS_MODELS: ['llama-3.3-70b', 'gpt-oss-120b', 'llama3.1-8b'],
@@ -432,8 +440,8 @@
 
     /* CACHE VERSIONING: ganti logika jawaban = naikin ini → cache lama auto-dibuang
        (jawaban lama yang salah gak kepake lagi). Harus ikut versi script. */
-    const CACHE_VER = 'msb-v2.6.0';   // 🗑️ jawaban era Groq-diurnalkan dibuang — Flash penuh jawab ulang
-    const SCRIPT_VER = '2.6.4';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
+    const CACHE_VER = 'msb-v2.6.5';   // 🗑️ jawaban era gpt-oss dibuang → Llama 4 jawab ulang
+    const SCRIPT_VER = '2.6.5';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
 
     /* =========================================================================
        KUOTA / KEY STATE (MODE UNLIMITED)
@@ -1088,6 +1096,7 @@
             const vis = models.filter(n => visionRe.test(n));
             if (vis.length) models = vis;
         }
+        models = models.filter(n => !/gpt-oss/i.test(n));   // 🚫 v2.6.5: gpt-oss DILARANG muncul di Groq (permintaan user) — walau katalog ikut ngerelin
         if (!models.length) return { error: name + (hasImg ? ': gak ada model vision' : ': gagal tentukan model') };
         let lastErr = 'unknown';
         for (const model of models.slice(0, CONFIG.GEMINI_MAX_ATTEMPTS)) {
