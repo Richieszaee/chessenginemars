@@ -1,9 +1,9 @@
 /* ============================================================
-   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v2.6.5
+   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v2.6.6
    Content script world:MAIN. Key diisi lewat POPUP (chrome.storage
    → bridge.js → postMessage) — berlaku di semua situs.
-   v2.6.5: Groq TANPA gpt-oss — Llama 4 Scout utama (pinter+vision),
-   maverick → compound → qwen. Fallback Gemini → lite → lokal.
+   v2.6.6: Llama 4 ANTI-NGAWUR — reasoning high, self-check sebelum
+   jawab, temperature 0.05. Groq utama tanpa gpt-oss.
    ============================================================ */
 
 
@@ -30,6 +30,15 @@
        - Semua mode lain (quality/gemma/fast) tetap tersedia di dropdown popup.
        - Groq sendiri tetap pakai otak penuh: prompt tutor Kurikulum Merdeka +
          reasoning medium (sudah sejak v2.5.3).
+
+       CHANGELOG 2.6.6 (LLAMA 4 ANTI-NGAWUR):
+       - Llama 4 (Scout/Maverick) dipaksa mikir DALAM: reasoning_effort = 'high'
+         (bukan medium) → nalar bertahap sebelum jawab, akurasi naik signifikan
+         di soal logika/PPKn/perhitungan. Kuota masih 1.000/hari — aman.
+       - Prompt Llama diperkuat: "verify your answer against the question once
+         more before responding" — self-check sebelum output.
+       - temperature 0.05 khusus Llama (makin deterministik, gak kreativitas asal).
+       - max_tokens 4096 tetap — reasoning high butuh ruang, jawaban gak kepotong.
 
        CHANGELOG 2.6.5 (GROQ TANPA GPT-OSS — Llama 4 jadi model utama):
        - Model Groq diganti: gpt-oss-120b/20b DILARANG (permintaan user) → utama =
@@ -440,8 +449,8 @@
 
     /* CACHE VERSIONING: ganti logika jawaban = naikin ini → cache lama auto-dibuang
        (jawaban lama yang salah gak kepake lagi). Harus ikut versi script. */
-    const CACHE_VER = 'msb-v2.6.5';   // 🗑️ jawaban era gpt-oss dibuang → Llama 4 jawab ulang
-    const SCRIPT_VER = '2.6.5';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
+    const CACHE_VER = 'msb-v2.6.6';   // 🗑️ jawaban era reasoning-medium dibuang → Llama high jawab ulang
+    const SCRIPT_VER = '2.6.6';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
 
     /* =========================================================================
        KUOTA / KEY STATE (MODE UNLIMITED)
@@ -1112,7 +1121,12 @@
                     ] }],
                     temperature: 0.1, max_tokens: 4096
                 } : { model, messages: [{ role: 'user', content: prompt }], temperature: 0.1, max_tokens: 4096 };
-                if (!hasImg && /gpt-oss/.test(model)) body.reasoning_effort = 'medium';   // 🧠 v2.5.3: low→medium — mikir lebih dalam buat soal pelajaran (PPKn/IPS), kuota Groq masih longgar
+                // 🧠 v2.6.6 ANTI-NGAWUR: Llama 4 mikir DALAM (high) + self-check + sangat deterministik
+                if (/llama-4/i.test(model)) {
+                    body.reasoning_effort = 'high';                                  // nalar bertahap sebelum jawab — akurasi > kecepatan
+                    body.temperature = 0.05;                                         // makin deterministik
+                    body.messages[0].content = body.messages[0].content + '\n\nBefore responding, silently VERIFY your answer against the question once more: does it directly answer what is asked? Then output in the required format.';
+                } else if (!hasImg && /gpt-oss/.test(model)) body.reasoning_effort = 'medium';   // (gpt-oss udah difilter, ini sisa pengaman)
                 const res = await smartFetch(endpoint, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + apiKey },
