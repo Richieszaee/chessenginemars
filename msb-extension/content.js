@@ -1,9 +1,9 @@
 /* ============================================================
-   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v2.7.4
+   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v2.7.5
    Content script world:MAIN. Key diisi lewat POPUP (chrome.storage
    → bridge.js → postMessage) — berlaku di semua situs.
-   v2.7.4: audit & bugfix — busy-lock selalu lepas, hidden mode
-   dihormati di fullscreen, jawaban gak kepotong, src gambar absolute.
+   v2.7.5: MULTI-JAWABAN — "pilih semua yang benar" yang di-render
+   radio: AI output SEMUA huruf & applyAnswer ngeklik semuanya.
    ============================================================ */
 
 
@@ -488,7 +488,7 @@
         GEMINI_QUALITY_FIRST: true,    // 🧠 v2.6.0: true = Gemini FLASH PENUH dulu (paling pintar, ~20/hari → auto turun ke flash-lite → Groq). false = hemat (flash-lite dulu)
         AI_MODE: 'groq',               // 🎛️ v2.6.2: DEFAULT 'groq' (Kayak versi lama: Groq dulu) — fallback pinter: Flash → Gemma 27B → lite. Bisa ganti di popup: quality/gemma/fast/groq
 
-        MULTI_HINT: /pilih\s*semua|semua\s*yang|select\s*all|all\s*that\s*apply|more\s*than\s*one|lebih\s*dari\s*satu|multiple\s*answer|pilihan\s*ganda\s*kompleks/i
+        MULTI_HINT: /pilih\s*semua|semua\s*yang|select\s*all|all\s*that\s*apply|more\s*than\s*one|lebih\s*dari\s*satu|multiple\s*answer|pilihan\s*ganda\s*kompleks|beberapa\s*jawaban|jawaban\s*yang\s*benar\s*\(|pilih\s*jawaban\s*yang\s*benar|klik\s*semua|tick\s*all|checkbox/i
     };
 
     /* Model yang TIDAK bisa generate teks jawaban — buang dari kandidat */
@@ -497,8 +497,8 @@
 
     /* CACHE VERSIONING: ganti logika jawaban = naikin ini → cache lama auto-dibuang
        (jawaban lama yang salah gak kepake lagi). Harus ikut versi script. */
-    const CACHE_VER = 'msb-v2.7.2';   // 🗑️ prompt MCQ/vision berubah → semua ditanya ulang
-    const SCRIPT_VER = '2.7.4';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
+    const CACHE_VER = 'msb-v2.7.5';   // 🗑️ prompt MCQ/vision berubah → semua ditanya ulang
+    const SCRIPT_VER = '2.7.5';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
 
     /* =========================================================================
        KUOTA / KEY STATE (MODE UNLIMITED)
@@ -736,7 +736,7 @@
         const qText = getQuestionText(root); const isMulti = CONFIG.MULTI_HINT.test(qText);
         const build = (list) => list.map((el, idx) => { const im = (el.tagName !== 'INPUT' && el.querySelector) ? el.querySelector('img') : null; return { idx, letter: String.fromCharCode(97 + idx), text: cleanOptText(getOptionText(el, root)) || (im ? (im.alt || '').trim() : ''), imageSrc: im ? (im.src || im.getAttribute('data-src') || '') : '', el, input: el.tagName === 'INPUT' ? el : null }; }).filter(o => o.text || o.imageSrc);
         if (checks.length >= 2) return { type: 'checkbox', multi: true, options: build(checks), inputEl: null, selectEl: null };
-        if (radios.length >= 2) return { type: 'radio', multi: false, options: build(radios), inputEl: null, selectEl: null };
+        if (radios.length >= 2) return { type: 'radio', multi: isMulti, options: build(radios), inputEl: null, selectEl: null };   // 🐛 v2.7.5: soal multi-jawaban yang di-render RADIO tetap dianggap multi → AI diminta SEMUA huruf, applyAnswer ngeklik semuanya (dulu cuma 1!)
         if (divOpts.length >= 2) return { type: isMulti ? 'checkbox' : 'radio', multi: isMulti, options: build(divOpts), inputEl: null, selectEl: null };
         if (selects.length >= 1) {
             const sel = selects[0]; const opts = Array.from(sel.options).filter(o => o.textContent.trim() && !isPlaceholderOption(o.textContent)).map(o => ({ text: o.textContent.trim(), value: o.value }));
@@ -919,8 +919,15 @@
             p += strictTail;
         } else if (t.type === 'checkbox') {
             p += `\n=== TYPE: MULTIPLE ANSWERS — pick ALL correct ===\nOPTIONS:\n`;
+            // (cabang multi-rendered-as-radio ditangani di bawah)
             t.options.forEach(o => p += `${o.letter}. ${o.text || (o.imageSrc ? "[GAMBAR - lihat gambar terlampir]" : "")}\n`);
             p += `\nExample output for options b and d:\nb, d\n85\nBecause b and d are correct.`;
+            p += strictTail;
+        } else if (t.type === 'radio' && t.multi) {
+            // 🐛 v2.7.5: multi-jawaban yang di-render radio — tetap minta SEMUA huruf
+            p += `\n=== TYPE: MULTIPLE ANSWERS (rendered as radio buttons, but MULTIPLE answers are correct) — output ALL correct letters, comma separated ===\nOPTIONS:\n`;
+            t.options.forEach(o => p += `${o.letter}. ${o.text || (o.imageSrc ? "[GAMBAR - lihat gambar terlampir]" : "")}\n`);
+            p += `\nExample output for options a, b and c:\na, b, c\n85\nBecause a, b and c are all correct.`;
             p += strictTail;
         } else if (t.type === 'select') {
             const opts = t.options.map(o => o.text);
@@ -1392,7 +1399,14 @@
             }
             if (typeInfo.type === 'select') return setNativeSelect(typeInfo.selectEl, clean);
             if (typeInfo.type === 'radio' || typeInfo.type === 'div' || typeInfo.type === 'unknown') {
+                // 🐛 v2.7.5: soal MULTI-JAWaban (multi=true) → klik SEMUA huruf yang disebut AI,
+                //    bukan cuma yang pertama! (kasus 14/20: benar = A+B+C tapi cuma 1 keklik)
                 const letterMatch = clean.match(/^([a-eA-E])([\.\)\:\s]|$)/); const targetLetter = letterMatch ? letterMatch[1].toLowerCase() : null; const cleanText = clean.toLowerCase().replace(/^[a-e][\.\)]\s*/i, '').trim();
+                if (typeInfo.multi) {
+                    const letters = (clean.match(/[a-eA-E](?=[.\)\,\s]|$)/g) || []).map(l => l.toLowerCase());
+                    const uniqLetters = [...new Set(letters)];
+                    if (uniqLetters.length > 1) { let clicked = 0; opts.forEach(o => { if (uniqLetters.includes(o.letter.toLowerCase())) { clickOption(o); clicked++; } }); if (clicked > 0) { log('✅ multi-jawaban: ' + clicked + ' opsi diklik (' + uniqLetters.join(', ') + ')'); return true; } }
+                }
                 let best = null, bestScore = 0; opts.forEach(o => { let sc = 0; const ct = (o.text || '').toLowerCase().trim(); if (ct === cleanText) sc = 100; else if (ct.includes(cleanText) || cleanText.includes(ct)) sc = Math.min(ct.length, cleanText.length) / Math.max(ct.length, cleanText.length) * 100; if (targetLetter && o.letter.toLowerCase() === targetLetter) sc = Math.max(sc, 95); if (sc > bestScore) { bestScore = sc; best = o; } });
                 if (best && bestScore >= CONFIG.MIN_APPLY_SCORE) { clickOption(best); return true; } return false;
             }
