@@ -1,9 +1,9 @@
 /* ============================================================
-   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v2.5.7
+   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v2.5.8
    Content script world:MAIN. Key diisi lewat POPUP (chrome.storage
    → bridge.js → postMessage) — berlaku di semua situs.
-   v2.5.7: akurasi — cache beracun dibuang · tombol UI difilter dari
-   opsi · teks soal bersih dari teks opsi · verify 95.
+   v2.5.8: jalur deteksi & penguji opsi DISINKRONKAN (collectOptions
+   dipakai keduanya) → opsi yang ke-detect pasti dijawab.
    ============================================================ */
 
 
@@ -21,6 +21,16 @@
     /* =========================================================================
        CONFIG — Backend utama = Gemini (key). Fallback = AI lokal Chrome.
        TANPA Puter.
+
+       CHANGELOG 2.5.8 (FIX "unknown | Options: 0" FINAL — 2 jalur deteksi disinkronkan):
+       - AKAR MASALAH: collectOptions (pencari soal) udah punya heuristik huruf+sibling,
+         tapi detectQuestionType (penguji opsi pas dijawab) GAK → opsi ketemu tapi
+         ditanyain "unknown | Options: 0" → gak pernah nanya AI. Dua fungsi sekarang
+         PAKAI SUMBER SAMA (collectOptions) → apapun yang ke-detect, pasti kejawab.
+       - TEKS SOAL PENDEK → naik ke induk cari teks soal penuh (root sempit dari
+         UI terpisah soal-vs-opsi).
+       - Warning "Gak ada key Gemini" gak muncul lagi di mode Groq (cuma kalau
+         beneran gak ada backend apapun).
 
        CHANGELOG 2.5.7 (AKURASI LEVEL 3 — jawaban gak random lagi):
        - 🗑️ CACHE BERACUN DIBUANG: jawaban yang ke-save di era deteksi rusak (v2.5.2-2.5.5)
@@ -586,7 +596,10 @@
         const radios = qa('input[type="radio"]:not([disabled])', root).filter(r => getOptionText(r, root).length > 0);
         const checks = qa('input[type="checkbox"]:not([disabled])', root).filter(c => getOptionText(c, root).length > 0);
         const selects = qa('select:not([disabled])', root).filter(sel => Array.from(sel.options).some(o => o.textContent.trim() && !isPlaceholderOption(o.textContent)));
-        const divOpts = qa('[role="radio"],[role="checkbox"],[class*="option" i]:not([class*="options" i]),[class*="answer" i]:not([class*="answers" i]),[class*="choice" i]', root).filter(e => isClickableOption(e) && !e.querySelector('input'));
+        // 🔗 v2.5.8: PAKAI collectOptions (sumber sama dgn pencari soal — termasuk heuristik
+        //    huruf & grup sibling) → dulu di sini cuma selector class, jadi opsi yang
+        //    ke-detect sama pencari soal tetap dianggap "unknown | Options: 0".
+        const divOpts = collectOptions(root).filter(e => e.tagName !== 'INPUT' && isClickableOption(e) && !e.querySelector('input'));
         const qText = getQuestionText(root); const isMulti = CONFIG.MULTI_HINT.test(qText);
         const build = (list) => list.map((el, idx) => ({ idx, letter: String.fromCharCode(97 + idx), text: cleanOptText(getOptionText(el, root)), el, input: el.tagName === 'INPUT' ? el : null })).filter(o => o.text);
         if (checks.length >= 2) return { type: 'checkbox', multi: true, options: build(checks), inputEl: null, selectEl: null };
@@ -613,12 +626,24 @@
             if (ti2.options && ti2.options.length > 0) { result.typeInfo = ti2; result.options = ti2.options; log('🔎 root di-expand ke induk (+' + (tries + 1) + ') → opsi ketemu:', ti2.options.length); }
             tries++;
         }
+        // 📖 v2.5.8: teks soal kependekan (<30 char, root sempit) → naik ke induk cari
+        //    teks soal penuh (UI terpisah soal-vs-opsi bikin root cuma berisi opsi).
+        let textRoot = root;
+        if (result.text && result.text.length < 30 && result.options && result.options.length) {
+            let pr = root; let pt = 0;
+            while (pr && pr.parentElement && pr.parentElement !== document.body && pt < 4) {
+                pr = pr.parentElement;
+                const t3 = getQuestionText(pr);
+                if (t3 && t3.length >= 30 && t3.length < 3000) { result.text = t3; textRoot = pr; break; }
+                pt++;
+            }
+        }
         // 📖 v2.5.7: teks soal = root asli MINUS elemen opsi (dulu teks opsi ikut nempel di
         //    teks soal → AI baca dobel → jawabannya keliatan random). Teks penuh tetap dipakai.
         if (result.options && result.options.length) {
             try {
                 const optTexts = result.options.map(o => norm(((o.el || o.input) && (o.el || o.input).innerText) || o.text || ''));
-                const c2 = root.cloneNode(true);
+                const c2 = textRoot.cloneNode(true);
                 c2.querySelectorAll('input,select,textarea,button,[class*="option" i],[class*="answer" i],[role="radio"],[role="checkbox"],svg,img,[class*="icon" i]').forEach(n => n.remove());
                 [...c2.querySelectorAll('div,span,li,td,a,p,h1,h2,h3,h4,h5,h6')].forEach(n => { const t = norm(n.innerText || ''); if (t && optTexts.includes(t)) n.remove(); });
                 const t2 = cleanText(c2.innerText);
@@ -1308,7 +1333,7 @@
     async function runAll() {
         if (state.busy) { toast('Proses...', 1000); return; }
         const qs = detectQuestions(); if (!qs.length) { toast('Tidak ada soal terdeteksi', 1500); return; }
-        if (!geminiKeys().length && !CONFIG.OPENROUTER_API_KEY && !localAIReady()) toast('Gak ada key Gemini → msb.addGeminiKey("key") atau isi GEMINI_API_KEYS di CONFIG', 5000);
+        if (!geminiKeys().length && !CONFIG.GROQ_API_KEY && !CONFIG.OPENROUTER_API_KEY && !localAIReady()) toast('Gak ada backend → isi Groq key / Gemini key', 5000);   // v2.5.8: gak nyesek mode Groq lagi
         state.busy = true; state.aiCallCount = 0;
         log('=== MULAI ===  Total soal:', qs.length, '| backend:', CONFIG.AI_BACKEND, '| gemini keys:', geminiKeys().length, `(hidup: ${liveGeminiKeys().live.length})`, '| openrouter:', CONFIG.OPENROUTER_API_KEY ? 'ada' : 'kosong', '| local:', localAIReady());
         if (CONFIG.GEMINI_API_KEY) await getGeminiModelCandidates();
