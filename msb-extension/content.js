@@ -1,9 +1,11 @@
 /* ============================================================
-   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v2.7.5
+   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v2.7.6
    Content script world:MAIN. Key diisi lewat POPUP (chrome.storage
    → bridge.js → postMessage) — berlaku di semua situs.
-   v2.7.5: MULTI-JAWABAN — "pilih semua yang benar" yang di-render
-   radio: AI output SEMUA huruf & applyAnswer ngeklik semuanya.
+   v2.7.6: FIX MULTI-JAWABAN — frasa generik ("pilih jawaban yang
+   benar" dll) dihapus dari MULTI_HINT: soal PG NORMAL gak ke-flag
+   multi lagi → jalur jawaban tunggal persis versi lama. Soal multi
+   genuine: klik SEMUA opsi + radio asli pakai name-strip.
    ============================================================ */
 
 
@@ -488,7 +490,7 @@
         GEMINI_QUALITY_FIRST: true,    // 🧠 v2.6.0: true = Gemini FLASH PENUH dulu (paling pintar, ~20/hari → auto turun ke flash-lite → Groq). false = hemat (flash-lite dulu)
         AI_MODE: 'groq',               // 🎛️ v2.6.2: DEFAULT 'groq' (Kayak versi lama: Groq dulu) — fallback pinter: Flash → Gemma 27B → lite. Bisa ganti di popup: quality/gemma/fast/groq
 
-        MULTI_HINT: /pilih\s*semua|semua\s*yang|select\s*all|all\s*that\s*apply|more\s*than\s*one|lebih\s*dari\s*satu|multiple\s*answer|pilihan\s*ganda\s*kompleks|beberapa\s*jawaban|jawaban\s*yang\s*benar\s*\(|pilih\s*jawaban\s*yang\s*benar|klik\s*semua|tick\s*all|checkbox/i
+        MULTI_HINT: /pilih\s*semua|semua\s*(jawaban\s*)?yang\s*benar|select\s*all|all\s*that\s*apply|more\s*than\s*one|lebih\s*dari\s*satu|multiple\s*answer|pilihan\s*ganda\s*kompleks|beberapa\s*jawaban\s*(yang\s*)?benar|jawaban\s*benar\s*lebih|klik\s*semua|tick\s*all|pilih\s*(dua|tiga|empat)\s+jawaban|checkbox/i   // 🩹 v2.7.6: frasa generik ("pilih jawaban yang benar", "jawaban yang benar (", "semua yang", "beberapa jawaban") DIHAPUS — itu instruksi soal PG NORMAL, bikin semua soal ke-flag multi → AI output banyak huruf → applyAnswer klik banyak opsi → jawaban rusak di CBT & Moodle
     };
 
     /* Model yang TIDAK bisa generate teks jawaban — buang dari kandidat */
@@ -497,8 +499,8 @@
 
     /* CACHE VERSIONING: ganti logika jawaban = naikin ini → cache lama auto-dibuang
        (jawaban lama yang salah gak kepake lagi). Harus ikut versi script. */
-    const CACHE_VER = 'msb-v2.7.5';   // 🗑️ prompt MCQ/vision berubah → semua ditanya ulang
-    const SCRIPT_VER = '2.7.5';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
+    const CACHE_VER = 'msb-v2.7.6';   // 🗑️ prompt MCQ/vision berubah → semua ditanya ulang
+    const SCRIPT_VER = '2.7.6';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
 
     /* =========================================================================
        KUOTA / KEY STATE (MODE UNLIMITED)
@@ -1393,7 +1395,8 @@
         if (!answer) return false; const clean = String(answer).trim(); const opts = typeInfo.options || [];
         try {
             if (typeInfo.type === 'checkbox' || typeInfo.multi) {
-                const letters = clean.match(/[a-eA-E]/g) || []; const targets = letters.map(l => l.toLowerCase()); const cleanText = clean.toLowerCase(); let clicked = 0;
+                let letters = ((clean.split('\n')[0] || '').match(/[a-eA-E](?=[.\)\,\s]|$)/g) || []).map(l => l.toLowerCase()); if (!letters.length) letters = (clean.match(/[a-eA-E](?=[.\)\,\s]|$)/g) || []).map(l => l.toLowerCase());   // 🩹 v2.7.6: huruf dari BARIS 1 (jawaban) doang — penjelasan ("Because a benar") gak nyemprot opsi lain; baris 1 kosong → baru seluruh teks
+                const targets = [...new Set(letters)]; const cleanText = clean.toLowerCase(); let clicked = 0;
                 opts.forEach(o => { const byLetter = targets.includes(o.letter.toLowerCase()); const ct = (o.text || '').toLowerCase(); const byText = ct && (cleanText.includes(ct) || ct.includes(cleanText.replace(/^[a-e][\.\)]\s*/i, ''))); if (byLetter || byText) { clickOption(o); clicked++; } });
                 return clicked > 0;
             }
@@ -1403,9 +1406,20 @@
                 //    bukan cuma yang pertama! (kasus 14/20: benar = A+B+C tapi cuma 1 keklik)
                 const letterMatch = clean.match(/^([a-eA-E])([\.\)\:\s]|$)/); const targetLetter = letterMatch ? letterMatch[1].toLowerCase() : null; const cleanText = clean.toLowerCase().replace(/^[a-e][\.\)]\s*/i, '').trim();
                 if (typeInfo.multi) {
-                    const letters = (clean.match(/[a-eA-E](?=[.\)\,\s]|$)/g) || []).map(l => l.toLowerCase());
-                    const uniqLetters = [...new Set(letters)];
-                    if (uniqLetters.length > 1) { let clicked = 0; opts.forEach(o => { if (uniqLetters.includes(o.letter.toLowerCase())) { clickOption(o); clicked++; } }); if (clicked > 0) { log('✅ multi-jawaban: ' + clicked + ' opsi diklik (' + uniqLetters.join(', ') + ')'); return true; } }
+                    let letters = ((clean.split('\n')[0] || '').match(/[a-eA-E](?=[.\)\,\s]|$)/g) || []).map(l => l.toLowerCase()); if (!letters.length) letters = (clean.match(/[a-eA-E](?=[.\)\,\s]|$)/g) || []).map(l => l.toLowerCase());   // 🩹 v2.7.6: baris 1 dulu (huruf jawaban) → penjelasan gak nyemprot
+                    const valid = new Set(opts.map(o => o.letter.toLowerCase()));
+                    const uniqLetters = [...new Set(letters)].filter(l => valid.has(l)).slice(0, opts.length);   // 🩹 v2.7.6: buang huruf gak ada di opsi + cap jumlah
+                    if (uniqLetters.length > 1) {
+                        // 🩹 v2.7.6: radio ASLI satu grup saling uncheck (klik ke-2 matiin ke-1,
+                        //    last-click wins) → lepas atribut name SEMENTARA pas klik semua,
+                        //    balikin habis itu → semua opsi tetap terpilih bersamaan.
+                        const stripped = [];
+                        opts.forEach(o => { if (o.input && o.input.tagName === 'INPUT' && o.input.name) { stripped.push([o.input, o.input.name]); o.input.removeAttribute('name'); } });
+                        let clicked = 0;
+                        opts.forEach(o => { if (uniqLetters.includes(o.letter.toLowerCase())) { clickOption(o); clicked++; } });
+                        stripped.forEach(pr => pr[0].setAttribute('name', pr[1]));
+                        if (clicked > 0) { log('✅ multi-jawaban: ' + clicked + ' opsi diklik (' + uniqLetters.join(', ') + ')'); return true; }
+                    }
                 }
                 let best = null, bestScore = 0; opts.forEach(o => { let sc = 0; const ct = (o.text || '').toLowerCase().trim(); if (ct === cleanText) sc = 100; else if (ct.includes(cleanText) || cleanText.includes(ct)) sc = Math.min(ct.length, cleanText.length) / Math.max(ct.length, cleanText.length) * 100; if (targetLetter && o.letter.toLowerCase() === targetLetter) sc = Math.max(sc, 95); if (sc > bestScore) { bestScore = sc; best = o; } });
                 if (best && bestScore >= CONFIG.MIN_APPLY_SCORE) { clickOption(best); return true; } return false;
