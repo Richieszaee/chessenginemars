@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <title>Google Docs</title>
+    <meta charset="UTF-8">
+    <style>
+        body { width: 280px; font-family: -apple-system, 'Segoe UI', Arial, sans-serif; margin: 0; background: #111; color: #eee; }
+        .head { padding: 10px 12px; background: #1a1a1a; border-bottom: 1px solid #333; font-size: 13px; font-weight: 700; }
+        .head span { color: #888; font-weight: 400; font-size: 11px; }
+        .sec { padding: 10px 12px 4px; font-size: 11px; font-weight: 700; color: #4da3ff; }
+        .keys { padding: 4px 12px 2px; display: flex; flex-direction: column; gap: 6px; }
+        input, textarea { background: #1e1e1e; border: 1px solid #444; border-radius: 5px; color: #eee; font-size: 11px; padding: 6px 8px; font-family: inherit; }
+        input:focus, textarea:focus { outline: none; border-color: #4da3ff; }
+        textarea { resize: vertical; min-height: 44px; }
+        label { font-size: 10px; color: #999; }
+        .save { background: #1d4ed8; color: #fff; border: none; border-radius: 6px; padding: 7px; font-size: 11px; font-weight: 700; cursor: pointer; }
+        .save:hover { filter: brightness(1.2); }
+        #key-status { font-size: 10px; padding: 2px 12px 8px; line-height: 1.4; }
+        .btns { padding: 4px 12px 10px; display: flex; flex-direction: column; gap: 6px; border-top: 1px solid #2a2a2a; }
+        button.act { border: none; border-radius: 6px; padding: 8px 10px; font-size: 12px; font-weight: 600; cursor: pointer; text-align: left; }
+        button.act:hover { filter: brightness(1.15); }
+        .run { background: #808080; color: #fff; }
+        .undo { background: #2a2a2a; color: #e74c3c; border: 1px solid #e74c3c44; }
+        .toggle { background: #2a2a2a; color: #4da3ff; border: 1px solid #4da3ff44; }
+        .insp { background: #2a2a2a; color: #ffcc55; border: 1px solid #ffcc5544; }
+        #msg { padding: 0 12px 10px; font-size: 11px; color: #9fdca4; line-height: 1.4; }
+        .hint { padding: 0 12px 12px; font-size: 10px; color: #777; line-height: 1.5; }
+        kbd { background: #333; border-radius: 3px; padding: 1px 4px; font-size: 10px; color: #ccc; }
+    </style>
+</head>
+<body>
+    <div class="head">Google Docs <span>v2.5.2</span></div>
+
+    <div class="sec">🔑 API Keys (sekali isi, semua situs)</div>
+    <div class="keys">
+        <label>Groq key (utama — gratis: console.groq.com/keys)</label>
+        <input id="k-groq" type="password" placeholder="gsk_xxxxxxxxxxxxxxxx">
+        <label>Gemini keys (fallback, 1 per baris — aistudio.google.com/apikey)</label>
+        <textarea id="k-gemini" placeholder="AQ.xxxx&#10;AQ.yyyy"></textarea>
+        <button class="save" id="k-save">💾 Simpan key</button>
+    </div>
+    <div id="key-status">…</div>
+
+    <div class="btns">
+        <button class="act run" id="b-run">▶ Jawab semua soal</button>
+        <button class="act undo" id="b-undo">↺ Undo (hapus jawaban)</button>
+        <button class="act toggle" id="b-toggle">👁 Toggle bola (= tombol C)</button>
+        <button class="act insp" id="b-insp">🔍 Inspect halaman</button>
+    </div>
+    <div id="msg"></div>
+    <div class="hint">
+        Di halaman: <kbd>C</kbd> toggle bola · drag bola buat pindah ·
+        console: <kbd>msb.status()</kbd> <kbd>msb.run()</kbd>
+    </div>
+    <script src="popup.js"></script>
+</body>
+</html>
