@@ -1,9 +1,9 @@
 /* ============================================================
-   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v2.7.3
+   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v2.7.4
    Content script world:MAIN. Key diisi lewat POPUP (chrome.storage
    → bridge.js → postMessage) — berlaku di semua situs.
-   v2.7.3: key kosong gak senyap lagi — console jelas bilang isi key
-   di popup. Deteksi radio/opsi/bergambar sudah beres.
+   v2.7.4: audit & bugfix — busy-lock selalu lepas, hidden mode
+   dihormati di fullscreen, jawaban gak kepotong, src gambar absolute.
    ============================================================ */
 
 
@@ -30,6 +30,18 @@
        - Semua mode lain (quality/gemma/fast) tetap tersedia di dropdown popup.
        - Groq sendiri tetap pakai otak penuh: prompt tutor Kurikulum Merdeka +
          reasoning medium (sudah sejak v2.5.3).
+
+       CHANGELOG 2.7.4 (AUDIT & BUGFIX — tanpa perubahan perilaku):
+       - 🐛 FIX runAll: state.busy gak di-reset kalau ada error di tengah proses
+         (bola macet "Proses..." selamanya) → sekarang try/finally.
+       - 🐛 FIX fsReposition: pas fullscreen, bola bisa ke-add ulang walau mode
+         hidden (tombol C) → sekarang dihormati.
+       - 🐛 FIX jawaban AI >500 char kepotong (pilihan dropdown panjang match gagal)
+         → limit jadi 2000.
+       - 🐛 FIX src gambar opsi RELATIF (/img/a.png) gak ke-resolve → loadImage gagal
+         diam-diam. Sekarang di-resolve ke URL absolute.
+       - Review: skoring huruf-vs-teks applyAnswer ternyata BUKAN bug (exact text
+         menang) — dibiarkan.
 
        CHANGELOG 2.7.3 (KEY KOSONG GAK DIAM-DIAM LAGI):
        - 🐛 Dulu: key Groq kosong → provider di-skip SENYAP → cuma keliatan "fail"
@@ -486,7 +498,7 @@
     /* CACHE VERSIONING: ganti logika jawaban = naikin ini → cache lama auto-dibuang
        (jawaban lama yang salah gak kepake lagi). Harus ikut versi script. */
     const CACHE_VER = 'msb-v2.7.2';   // 🗑️ prompt MCQ/vision berubah → semua ditanya ulang
-    const SCRIPT_VER = '2.7.3';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
+    const SCRIPT_VER = '2.7.4';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
 
     /* =========================================================================
        KUOTA / KEY STATE (MODE UNLIMITED)
@@ -783,7 +795,7 @@
             } catch (e) {}
         }
         // 🖼️ v2.7.2: src gambar OPSI (a/b/c/d bergambar) → dikirim berlabel ke AI
-        result.optionImageSrcs = (result.options || []).filter(o => o.imageSrc).map(o => ({ letter: o.letter, src: o.imageSrc }));
+        result.optionImageSrcs = (result.options || []).filter(o => o.imageSrc).map(o => { let src = o.imageSrc; try { src = new URL(src, location.href).href; } catch (e) {} return { letter: o.letter, src }; });   // 🐛 v2.7.4: relatif → absolute
         const seen = new Set();
         qa('img', root).forEach(img => {
             const src = img.src || img.getAttribute('data-src'); if (!src || seen.has(src)) return;
@@ -943,7 +955,7 @@
         // confidence: cari kata "confidence" dulu; kalau gak ada, angka 0-100 di baris ke-2/3 (hindari tahun/angka teks)
         for (const l of lines.slice(0, 8)) { const mc = l.match(/confidence\s*[:\-]?\s*(\d{1,3})/i); if (mc) { confidence = Math.min(100, parseInt(mc[1])); break; } }
         if (confidence === 50) { for (let i = 1; i < Math.min(lines.length, 4); i++) { const m = lines[i].match(/^(\d{1,3})\s*%?$/); if (m && parseInt(m[1]) <= 100) { confidence = parseInt(m[1]); break; } } }
-        reasoning = lines.slice(2).join(' ').substring(0, 200); if (answer.length > 500) answer = answer.substring(0, 500);
+        reasoning = lines.slice(2).join(' ').substring(0, 200); if (answer.length > 2000) answer = answer.substring(0, 2000);
         return { answer, confidence, reasoning };
     }
 
@@ -1457,6 +1469,7 @@
         //    → elemen di luar subtree fullscreen GAK dirender browser → bola "ilang".
         //    Solusi: pindahin bola ke dalam elemen fullscreen, balikin pas keluar.
         const fsReposition = () => {
+            if (ballHidden()) { const b = document.getElementById('msb-container'); if (b) b.remove(); return; }   // 🐛 v2.7.4: mode hidden dihormati di fullscreen
             const fs = document.fullscreenElement || document.webkitFullscreenElement || null;
             const ball = document.getElementById('msb-container');
             if (!ball) { setTimeout(ensureWidget, 150); setTimeout(fsReposition, 500); return; }   // kehapus saat transisi → bangun ulang lalu coba lagi
@@ -1513,6 +1526,7 @@
         const qs = detectQuestions(); if (!qs.length) { toast('Tidak ada soal terdeteksi', 1500); return; }
         if (!geminiKeys().length && !CONFIG.GROQ_API_KEY && !CONFIG.OPENROUTER_API_KEY && !localAIReady()) toast('Gak ada backend → isi Groq key / Gemini key', 5000);   // v2.5.8: gak nyesek mode Groq lagi
         state.busy = true; state.aiCallCount = 0;
+        try {
         log('=== MULAI v' + SCRIPT_VER + ' ===  Total soal:', qs.length, '| backend:', CONFIG.AI_BACKEND, '| gemini keys:', geminiKeys().length, `(hidup: ${liveGeminiKeys().live.length})`, '| openrouter:', CONFIG.OPENROUTER_API_KEY ? 'ada' : 'kosong', '| local:', localAIReady());
         if (CONFIG.GEMINI_API_KEY) await getGeminiModelCandidates();
         state.database = await readDB(state.blobId);
@@ -1532,7 +1546,8 @@
             if (i < qs.length - 1) await sleep(600);   // 🩹 v2.5.3: jeda antar soal — SPA butuh re-render, klik kilat bikin crash
         }
         if (Object.keys(newAI).length > 0) { const merged = { ...state.database, ...newAI, __ver: CACHE_VER }; if (await writeDB(state.blobId, merged)) state.database = merged; }
-        state.busy = false; updateBadge(); log('=== SELESAI ===');
+        } finally { state.busy = false; updateBadge(); }   // 🐛 v2.7.4: busy SELALU ke-reset walau ada error di tengah
+        log('=== SELESAI ===');
         let msg = `✓ ${ok}`; if (imgOK > 0) msg += ` · 👁 ${imgOK}`; if (warn > 0) msg += ` · ⚠ ${warn}`; if (fail > 0) msg += ` · ✗ ${fail}`;
         log('Hasil:', msg);   // v2.3.2: gak ada toast — hasil cuma di console + tanda di soal
     }
