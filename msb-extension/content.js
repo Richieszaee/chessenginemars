@@ -1,10 +1,9 @@
 /* ============================================================
-   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v2.7.0
+   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v2.7.1
    Content script world:MAIN. Key diisi lewat POPUP (chrome.storage
    → bridge.js → postMessage) — berlaku di semua situs.
-   v2.7.0: FOKUS GAMBAR + MCQ MOODLE/CBT — soal gambar → Gemini Flash
-   (vision terbaik) dulu; verifikasi silang beda keluarga model;
-   prompt MCQ cocok-kan huruf ke opsi.
+   v2.7.1: HIGH-RES VISION — gambar dikirim terpisah (bukan digabung),
+   resolusi 2048px, JPEG min 0.75 → teks kecil di infografis kebaca.
    ============================================================ */
 
 
@@ -31,6 +30,17 @@
        - Semua mode lain (quality/gemma/fast) tetap tersedia di dropdown popup.
        - Groq sendiri tetap pakai otak penuh: prompt tutor Kurikulum Merdeka +
          reasoning medium (sudah sejak v2.5.3).
+
+       CHANGELOG 2.7.1 (HIGH-RES VISION — gambar gak dijadiin buram lagi):
+       - 🐛 AKAR "KURANG PENGLIHATAN": semua gambar DIGABUNG jadi 1 canvas lalu
+         di-scale-down BARENGAN + JPEG turun sampe kualitas 0.5 → teks/angka kecil
+         di infografis jadi buram → model "gak bisa liat".
+       - FIX: gambar dikirim TERPISAH-PISAH (bukan digabung), masing-masing resolusi
+         tinggi (maks 2048px), JPEG gak boleh turun di bawah 0.75, limit per gambar
+         1.200KB, MAX_IMAGES 3→4.
+       - Gemini: gambar-gambar masuk sebagai beberapa inlineData; Groq Llama-4: beberapa
+         image_url (didukung native, maks 5 gambar).
+       - Prompt: "gambar dikirim terpisah resolusi tinggi — baca SEMUA teks & angka".
 
        CHANGELOG 2.7.0 (FOKUS: JAGO GAMBAR + MULTIPLE CHOICE MOODLE/CBT):
        - 👁️ SOAL BERGAMBAR → Gemini Flash DULU (vision terbaik yang gratis) —
@@ -441,10 +451,11 @@
 
         AUTO_SAVE_AI: true,
         MAX_AI_CALLS: 80,
-        MAX_IMAGES: 3,
+        MAX_IMAGES: 4,
         IMAGE_QUALITY: 0.9,
-        MAX_IMAGE_DIM: 1600,
-        MAX_IMAGE_KB: 800,
+        MIN_IMAGE_QUALITY: 0.75,      // 🖼️ v2.7.1: kompresi GAK BOLEH turun di bawah ini (dulu sampe 0.5 → buram)
+        MAX_IMAGE_DIM: 2048,
+        MAX_IMAGE_KB: 1200,
         MIN_APPLY_SCORE: 60,
         MIN_AI_CONFIDENCE: 40,
         VERIFY_BELOW: 95,              // 👈 confidence di bawah ini → jawaban DIVERIFIKASI ulang sebelum diklik (v2.5.7: 90→95, hampir semua dicek)
@@ -460,8 +471,8 @@
 
     /* CACHE VERSIONING: ganti logika jawaban = naikin ini → cache lama auto-dibuang
        (jawaban lama yang salah gak kepake lagi). Harus ikut versi script. */
-    const CACHE_VER = 'msb-v2.7.0';   // 🗑️ prompt MCQ/vision berubah → semua ditanya ulang
-    const SCRIPT_VER = '2.7.0';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
+    const CACHE_VER = 'msb-v2.7.1';   // 🗑️ prompt MCQ/vision berubah → semua ditanya ulang
+    const SCRIPT_VER = '2.7.1';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
 
     /* =========================================================================
        KUOTA / KEY STATE (MODE UNLIMITED)
@@ -818,7 +829,17 @@
        IMAGE HELPERS
        ========================================================================= */
     function loadImage(src) { return new Promise(resolve => { if (src.startsWith('data:')) { const img = new Image(); img.onload = () => resolve(img); img.onerror = () => resolve(null); img.src = src; return; } const img = new Image(); img.crossOrigin = 'anonymous'; const timeout = setTimeout(() => resolve(null), 5000); img.onload = () => { clearTimeout(timeout); resolve(img); }; img.onerror = () => { clearTimeout(timeout); resolve(null); }; img.src = src; }); }
-    function imgElementToBase64(img) { try { let w = img.naturalWidth || img.width, h = img.naturalHeight || img.height; const canvas = document.createElement('canvas'); if (w > CONFIG.MAX_IMAGE_DIM || h > CONFIG.MAX_IMAGE_DIM) { const scale = CONFIG.MAX_IMAGE_DIM / Math.max(w, h); w = Math.floor(w * scale); h = Math.floor(h * scale); } canvas.width = w; canvas.height = h; const ctx = canvas.getContext('2d'); ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, canvas.width, canvas.height); ctx.drawImage(img, 0, 0, w, h); let q = CONFIG.IMAGE_QUALITY, dataUrl = canvas.toDataURL('image/jpeg', q); while (dataUrl.length > CONFIG.MAX_IMAGE_KB * 1024 && q > 0.5) { q -= 0.1; dataUrl = canvas.toDataURL('image/jpeg', q); } return dataUrl; } catch (e) { return null; } }
+    function imgElementToBase64(img) { try { let w = img.naturalWidth || img.width, h = img.naturalHeight || img.height; const canvas = document.createElement('canvas'); if (w > CONFIG.MAX_IMAGE_DIM || h > CONFIG.MAX_IMAGE_DIM) { const scale = CONFIG.MAX_IMAGE_DIM / Math.max(w, h); w = Math.floor(w * scale); h = Math.floor(h * scale); } canvas.width = w; canvas.height = h; const ctx = canvas.getContext('2d'); ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, canvas.width, canvas.height); ctx.drawImage(img, 0, 0, w, h); let q = CONFIG.IMAGE_QUALITY, dataUrl = canvas.toDataURL('image/jpeg', q); while (dataUrl.length > CONFIG.MAX_IMAGE_KB * 1024 && q > CONFIG.MIN_IMAGE_QUALITY) { q -= 0.05; dataUrl = canvas.toDataURL('image/jpeg', q); } return dataUrl; } catch (e) { return null; } }
+    /* 🖼️ v2.7.1: encode SETIAP gambar TERPISAH resolusi tinggi — dulu digabung 1 canvas
+       + di-scale barengan → tiap gambar cuma dapat sebagian resolusi → teks kecil buram */
+    async function imagesToBase64List(images) {
+        const out = [];
+        for (const imgData of images.slice(0, CONFIG.MAX_IMAGES)) {
+            const img = await loadImage(imgData.src); if (!img) continue;
+            const d = imgElementToBase64(img); if (d) out.push(d);
+        }
+        return out;
+    }
     async function combineImagesToBase64(images) {
         if (!images.length) return null;
         try {
@@ -846,7 +867,8 @@
         let p = `You are an expert exam solver. Answer ACCURATELY based on your knowledge. If truly uncertain, still pick the MOST LIKELY option.\n\n`;
         if (hasImg) p += `⚠️ ${content.images.length} image(s) attached. READ THE IMAGES CAREFULLY first.\n\n`;
         p += `=== QUESTION TEXT ===\n${content.text || '(no text — see image)'}\n`;
-        p += `\n=== TIPS ===\n- Read ALL options first, eliminate the obviously wrong ones.\n- If the question contains "NOT", "kecuali", "except", "yang BUKAN", "salah" → choose the option that does NOT fit.\n- Beware of options that are true statements but do NOT answer the question.\n- Multiple choice: your answer letter MUST correspond to exactly ONE listed option. Re-check the mapping before answering.\n- If an image is attached, base your answer on what is VISIBLE in the image, combined with the question text.`;
+        p += `\n=== TIPS ===\n- Read ALL options first, eliminate the obviously wrong ones.\n- If the question contains "NOT", "kecuali", "except", "yang BUKAN", "salah" → choose the option that does NOT fit.\n- Beware of options that are true statements but do NOT answer the question.\n- Multiple choice: your answer letter MUST correspond to exactly ONE listed option. Re-check the mapping before answering.\n- Images are sent SEPARATELY at high resolution. Read ALL text and numbers in them carefully (zoom mentally into small labels) before answering.
+- If an image is attached, base your answer on what is VISIBLE in the image, combined with the question text.`;
         const strictTail = `\n\n=== OUTPUT FORMAT (STRICT) ===\nLine 1: ONLY the answer (letter or exact choice text) — NOTHING else on this line\nLine 2: confidence as a number 0-100\nLine 3: one short reason\nRules: NO greeting, NO explanation before line 1, NO markdown (**, *, backticks), NO "Answer:" prefix. Start line 1 directly with the answer.\n`;
         if (t.type === 'radio' || t.type === 'div') {
             p += `\n=== TYPE: SINGLE CHOICE — pick exactly ONE ===\nOPTIONS:\n`;
@@ -958,7 +980,9 @@
         if (state.aiCallCount >= CONFIG.MAX_AI_CALLS) return { error: 'Batas AI call' };
         const prompt = buildPrompt(content);
         const hasImages = content.images.length > 0;
-        let imageData = null; if (hasImages) imageData = await combineImagesToBase64(content.images);
+        let imageData = null; const imageList = hasImages ? await imagesToBase64List(content.images) : [];
+        if (!imageList.length && hasImages) { imageData = await combineImagesToBase64(content.images); if (imageData) imageList.push(imageData); }   // fallback: gabung kalau per-image gagal semua
+        log('🖼️ Gemini terima', imageList.length, 'gambar terpisah high-res');
         const candidates = await getGeminiModelCandidates(hasImages);   // 👁️ urutan menyesuaikan: gambar → flash penuh duluan
 
         // rotasi round-robin: mulai dari key berikutnya yang terakhir dipakai
@@ -971,7 +995,7 @@
             for (const model of models) {
                 if (state.aiCallCount >= CONFIG.MAX_AI_CALLS) break;
                 const parts = [{ text: prompt }];
-                if (hasImages && imageData) { const m = imageData.match(/^data:(.+?);base64,(.+)$/); if (m) parts.push({ inlineData: { mimeType: m[1], data: m[2] } }); }
+                imageList.forEach(d => { const m = d.match(/^data:(.+?);base64,(.+)$/); if (m) parts.push({ inlineData: { mimeType: m[1], data: m[2] } }); });
                 state.aiCallCount++;
                 try {
                     log(`🤖 [Gemini] key#${i + 1} ${maskKey(k)} → ${model}${hasImages ? ' 👁️' : ''} [${state.aiCallCount}/${CONFIG.MAX_AI_CALLS}]`);
@@ -1108,8 +1132,9 @@
         if (state.aiCallCount >= CONFIG.MAX_AI_CALLS) return { error: 'Batas AI call' };
         const prompt = buildPrompt(content);
         const hasImg = content.images.length > 0;
-        let imageData = null;
-        if (hasImg) { imageData = await combineImagesToBase64(content.images); log(`👁️ [${name}] attach gambar (${imageData ? Math.round(imageData.length / 1024) + 'KB' : 'GAGAL load'})`); }
+        let imageList = hasImg ? await imagesToBase64List(content.images) : [];
+        if (hasImg && !imageList.length) { const c = await combineImagesToBase64(content.images); if (c) imageList.push(c); }   // fallback gabung
+        if (hasImg) log(`👁️ [${name}] attach ${imageList.length} gambar terpisah high-res (total ${Math.round(imageList.reduce((s, d) => s + d.length, 0) / 1024)}KB)`);
         const visionRe = /llama-4|scout|maverick|vision|pixtral|molmo|qvq|gemma-3/i;
         let models = await getProviderModels(name, catalogUrl, apiKey, hasImg ? CONFIG.GROQ_VISION_MODELS : fallbackModels);
         if (hasImg) {   // 👁️ kalo ada gambar: HANYA model vision yang dipake (gpt-oss = text-only, pasti gagal)
@@ -1124,12 +1149,10 @@
             try {
                 log(`🔹 [${name}] coba ${model}${hasImg ? ' 👁️' : ''} [${state.aiCallCount}/${CONFIG.MAX_AI_CALLS}]`);
                 // OpenAI-compatible vision: content = array [{text}, {image_url}]
-                const body = (hasImg && imageData && visionRe.test(model)) ? {
+                const imgParts = (hasImg && imageList.length) ? [{ type: 'text', text: prompt }, ...imageList.map(d => ({ type: 'image_url', image_url: { url: d } }))] : null;   // 🖼️ v2.7.1: multi-gambar native
+                const body = (imgParts && visionRe.test(model)) ? {
                     model,
-                    messages: [{ role: 'user', content: [
-                        { type: 'text', text: prompt },
-                        { type: 'image_url', image_url: { url: imageData } }
-                    ] }],
+                    messages: [{ role: 'user', content: imgParts }],
                     temperature: 0.1, max_tokens: 4096
                 } : { model, messages: [{ role: 'user', content: prompt }], temperature: 0.1, max_tokens: 4096 };
                 // 🧠 v2.6.6 ANTI-NGAWUR: Llama 4 mikir DALAM (high) + self-check + sangat deterministik
