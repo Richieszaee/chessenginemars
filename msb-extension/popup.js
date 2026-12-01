@@ -32,7 +32,7 @@ document.getElementById('k-save').addEventListener('click', () => {
 /* ---------- AI MODE SELECTOR ---------- */
 const modeSel = document.getElementById('ai-mode');
 if (modeSel) {
-    chrome.storage.local.get(['ai_mode'], (d) => { modeSel.value = d.ai_mode || 'quality'; });
+    chrome.storage.local.get(['ai_mode'], (d) => { modeSel.value = d.ai_mode || 'groq'; });
     modeSel.addEventListener('change', () => {
         chrome.storage.local.set({ ai_mode: modeSel.value }, () => {
             show('🎛️ Mode AI: ' + modeSel.value + ' — halaman soal langsung kepake (tanpa refresh)');

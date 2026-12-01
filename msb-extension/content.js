@@ -1,9 +1,9 @@
 /* ============================================================
-   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v2.6.1
+   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v2.6.2
    Content script world:MAIN. Key diisi lewat POPUP (chrome.storage
    → bridge.js → postMessage) — berlaku di semua situs.
-   v2.6.1: MODE AI bisa dipilih di POPUP (Quality/Gemma/Fast/Groq) —
-   Gemma 3 27B (vision, 14.4k/hari) masuk rantai biar gak cuma 20 soal pintar.
+   v2.6.2: DEFAULT GROQ dulu (kayak versi lama) — fallback pintar
+   Flash → Gemma 3 27B → lite. Mode AI tetap bisa dipilih di popup.
    ============================================================ */
 
 
@@ -21,6 +21,15 @@
     /* =========================================================================
        CONFIG — Backend utama = Gemini (key). Fallback = AI lokal Chrome.
        TANPA Puter.
+
+       CHANGELOG 2.6.2 (GROQ DULU KAYAK DULU — TAPI LEBIH PINTER):
+       - Default mode = 'groq': Groq gpt-oss-120b JADI UTAMA lagi (kayak versi lama
+         yang diminta), tapi begitu Groq mentok/gagal → fallback PINTAR: Gemini Flash
+         → Gemma 3 27B (vision, 14.4k/hari) → flash-lite → lokal. Dulu turunnya ke
+         flash-lite (lemah) — sekarang tetap pintar.
+       - Semua mode lain (quality/gemma/fast) tetap tersedia di dropdown popup.
+       - Groq sendiri tetap pakai otak penuh: prompt tutor Kurikulum Merdeka +
+         reasoning medium (sudah sejak v2.5.3).
 
        CHANGELOG 2.6.1 (PILIH AI SENDIRI + GAK CUMA 10 SOAL PINTAR):
        - NEW AI MODE SELECTOR di POPUP (dropdown "Mode AI"):
@@ -393,7 +402,7 @@
         MIN_AI_CONFIDENCE: 40,
         VERIFY_BELOW: 95,              // 👈 confidence di bawah ini → jawaban DIVERIFIKASI ulang sebelum diklik (v2.5.7: 90→95, hampir semua dicek)
         GEMINI_QUALITY_FIRST: true,    // 🧠 v2.6.0: true = Gemini FLASH PENUH dulu (paling pintar, ~20/hari → auto turun ke flash-lite → Groq). false = hemat (flash-lite dulu)
-        AI_MODE: 'quality',            // 🎛️ v2.6.1: 'quality' | 'gemma' | 'fast' | 'groq' — bisa diganti dari POPUP (dropdown Mode AI) atau msb.useMode('...')
+        AI_MODE: 'groq',               // 🎛️ v2.6.2: DEFAULT 'groq' (Kayak versi lama: Groq dulu) — fallback pinter: Flash → Gemma 27B → lite. Bisa ganti di popup: quality/gemma/fast/groq
 
         MULTI_HINT: /pilih\s*semua|semua\s*yang|select\s*all|all\s*that\s*apply|more\s*than\s*one|lebih\s*dari\s*satu|multiple\s*answer|pilihan\s*ganda\s*kompleks/i
     };
@@ -1204,8 +1213,8 @@
 
         if (CONFIG.AI_BACKEND === 'groq') {
             // ⭐ MODE GROQ UTAMA — fallback cepat: Gemini → lokal (tanpa provider yang pernah macet)
-            const mode = CONFIG.AI_MODE || 'quality';
-            log('🎛️ Route [' + mode + ']: ' + (mode === 'groq' ? 'Groq gpt-oss dulu' : mode === 'gemma' ? 'Gemma 3 27B (pinter, 14.4k/hari) dulu' : mode === 'fast' ? 'Flash-Lite (ngebut) dulu' : 'Flash (paling pintar) → Gemma 27B → lite') + (hasImg ? ' 👁️ vision' : '') + ' → fallback otomatis');
+            const mode = CONFIG.AI_MODE || 'groq';
+            log('🎛️ Route [' + mode + ']: ' + (mode === 'groq' ? 'Groq gpt-oss dulu (kayak dulu) → pinter: Flash → Gemma 27B → lite' : mode === 'gemma' ? 'Gemma 3 27B (pinter, 14.4k/hari) dulu' : mode === 'fast' ? 'Flash-Lite (ngebut) dulu' : 'Flash (paling pintar) → Gemma 27B → lite') + (hasImg ? ' 👁️ vision' : '') + ' → fallback otomatis');
             let r = (mode === 'groq') ? (await tryGroq() || await tryGemini()) : (await tryGemini() || await tryGroq());
             if (!r) r = await tryLocal();
             r = await maybeVerify(content, r);
