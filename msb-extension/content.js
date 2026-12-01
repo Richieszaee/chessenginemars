@@ -1,9 +1,9 @@
 /* ============================================================
-   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v2.7.1
+   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v2.7.2
    Content script world:MAIN. Key diisi lewat POPUP (chrome.storage
    → bridge.js → postMessage) — berlaku di semua situs.
-   v2.7.1: HIGH-RES VISION — gambar dikirim terpisah (bukan digabung),
-   resolusi 2048px, JPEG min 0.75 → teks kecil di infografis kebaca.
+   v2.7.2: OPSI JAWABAN BERGAMBAR didukung — gambar tiap opsi dikirim
+   berlabel per huruf (GAMBAR OPSI A/B/C/D) → AI pilih hurufnya.
    ============================================================ */
 
 
@@ -30,6 +30,14 @@
        - Semua mode lain (quality/gemma/fast) tetap tersedia di dropdown popup.
        - Groq sendiri tetap pakai otak penuh: prompt tutor Kurikulum Merdeka +
          reasoning medium (sudah sejak v2.5.3).
+
+       CHANGELOG 2.7.2 (OPSI JAWABAN BERUPA GAMBAR — A/B/C/D itu gambar):
+       - 🖼️ NEW: soal yang OPSINYA gambar (mis. ikon toolbar, pilihan bergambar) —
+         sekarang didukung penuh. Dulu opsi bergambar dianggap "kosong" & dibuang.
+       - Gambar tiap opsi dikirim ke AI BERLABEL PER HURUF ("GAMBAR OPSI A", "GAMBAR
+         OPSI B", ...) setelah gambar soal → AI lihat & pilih hurufnya.
+       - Opsi bisa gabungan teks+gambar; alt-text ikut dipakai.
+       - Prompt: urutan gambar opsi dijelaskan + huruf harus sesuai urutan terlampir.
 
        CHANGELOG 2.7.1 (HIGH-RES VISION — gambar gak dijadiin buram lagi):
        - 🐛 AKAR "KURANG PENGLIHATAN": semua gambar DIGABUNG jadi 1 canvas lalu
@@ -471,8 +479,8 @@
 
     /* CACHE VERSIONING: ganti logika jawaban = naikin ini → cache lama auto-dibuang
        (jawaban lama yang salah gak kepake lagi). Harus ikut versi script. */
-    const CACHE_VER = 'msb-v2.7.1';   // 🗑️ prompt MCQ/vision berubah → semua ditanya ulang
-    const SCRIPT_VER = '2.7.1';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
+    const CACHE_VER = 'msb-v2.7.2';   // 🗑️ prompt MCQ/vision berubah → semua ditanya ulang
+    const SCRIPT_VER = '2.7.2';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
 
     /* =========================================================================
        KUOTA / KEY STATE (MODE UNLIMITED)
@@ -708,7 +716,7 @@
         //    ke-detect sama pencari soal tetap dianggap "unknown | Options: 0".
         const divOpts = collectOptions(root).filter(e => e.tagName !== 'INPUT' && isClickableOption(e) && !e.querySelector('input'));
         const qText = getQuestionText(root); const isMulti = CONFIG.MULTI_HINT.test(qText);
-        const build = (list) => list.map((el, idx) => ({ idx, letter: String.fromCharCode(97 + idx), text: cleanOptText(getOptionText(el, root)), el, input: el.tagName === 'INPUT' ? el : null })).filter(o => o.text);
+        const build = (list) => list.map((el, idx) => { const im = (el.tagName !== 'INPUT' && el.querySelector) ? el.querySelector('img') : null; return { idx, letter: String.fromCharCode(97 + idx), text: cleanOptText(getOptionText(el, root)) || (im ? (im.alt || '').trim() : ''), imageSrc: im ? (im.src || im.getAttribute('data-src') || '') : '', el, input: el.tagName === 'INPUT' ? el : null }; }).filter(o => o.text || o.imageSrc);
         if (checks.length >= 2) return { type: 'checkbox', multi: true, options: build(checks), inputEl: null, selectEl: null };
         if (radios.length >= 2) return { type: 'radio', multi: false, options: build(radios), inputEl: null, selectEl: null };
         if (divOpts.length >= 2) return { type: isMulti ? 'checkbox' : 'radio', multi: isMulti, options: build(divOpts), inputEl: null, selectEl: null };
@@ -727,7 +735,7 @@
         // 🔗 v2.5.9: opsi yang MENANGKAP root ini pas deteksi awal → dipakai LANGSUNG.
         //    Dulu di-deteksi ulang pakai jalur berbeda yang bisa gagal → "Options: 0" selamanya.
         if ((!result.typeInfo.options || !result.typeInfo.options.length) && entry && entry.srcOptions && entry.srcOptions.length) {
-            const buildL = (list) => list.map((el, idx) => ({ idx, letter: String.fromCharCode(97 + idx), text: cleanOptText(getOptionText(el, root)), el, input: el.tagName === 'INPUT' ? el : null })).filter(o => o.text);
+            const buildL = (list) => list.map((el, idx) => { const im = (el.tagName !== 'INPUT' && el.querySelector) ? el.querySelector('img') : null; return { idx, letter: String.fromCharCode(97 + idx), text: cleanOptText(getOptionText(el, root)) || (im ? (im.alt || '').trim() : ''), imageSrc: im ? (im.src || im.getAttribute('data-src') || '') : '', el, input: el.tagName === 'INPUT' ? el : null }; }).filter(o => o.text || o.imageSrc);
             const first = entry.srcOptions[0];
             const isInput = first && first.tagName === 'INPUT';
             const multi = isInput ? first.type === 'checkbox' : CONFIG.MULTI_HINT.test(result.text || '');
@@ -768,6 +776,8 @@
                 if (t2.length > 5) result.text = t2;
             } catch (e) {}
         }
+        // 🖼️ v2.7.2: src gambar OPSI (a/b/c/d bergambar) → dikirim berlabel ke AI
+        result.optionImageSrcs = (result.options || []).filter(o => o.imageSrc).map(o => ({ letter: o.letter, src: o.imageSrc }));
         const seen = new Set();
         qa('img', root).forEach(img => {
             const src = img.src || img.getAttribute('data-src'); if (!src || seen.has(src)) return;
@@ -840,6 +850,19 @@
         }
         return out;
     }
+    /* 🖼️ v2.7.2: kumpulin SEMUA gambar buat dikirim ke AI — gambar soal + GAMBAR OPSI berlabel huruf */
+    async function buildImageAttachments(content) {
+        const atts = [];
+        const qImgs = await imagesToBase64List(content.images);
+        qImgs.forEach((d, i) => atts.push({ label: `Gambar soal #${i + 1}`, dataUrl: d }));
+        for (const oi of (content.optionImageSrcs || [])) {
+            if (!oi.src) continue;
+            const img = await loadImage(oi.src); if (!img) continue;
+            const d = imgElementToBase64(img); if (!d) continue;
+            atts.push({ label: `GAMBAR OPSI ${oi.letter.toUpperCase()}`, dataUrl: d });
+        }
+        return atts;
+    }
     async function combineImagesToBase64(images) {
         if (!images.length) return null;
         try {
@@ -868,16 +891,17 @@
         if (hasImg) p += `⚠️ ${content.images.length} image(s) attached. READ THE IMAGES CAREFULLY first.\n\n`;
         p += `=== QUESTION TEXT ===\n${content.text || '(no text — see image)'}\n`;
         p += `\n=== TIPS ===\n- Read ALL options first, eliminate the obviously wrong ones.\n- If the question contains "NOT", "kecuali", "except", "yang BUKAN", "salah" → choose the option that does NOT fit.\n- Beware of options that are true statements but do NOT answer the question.\n- Multiple choice: your answer letter MUST correspond to exactly ONE listed option. Re-check the mapping before answering.\n- Images are sent SEPARATELY at high resolution. Read ALL text and numbers in them carefully (zoom mentally into small labels) before answering.
-- If an image is attached, base your answer on what is VISIBLE in the image, combined with the question text.`;
+- If an image is attached, base your answer on what is VISIBLE in the image, combined with the question text.
+- OPTIONS MAY BE IMAGES: option images are attached labeled "GAMBAR OPSI A", "GAMBAR OPSI B", ... IN ORDER. Compare them visually and answer with the LETTER of the correct one.`;
         const strictTail = `\n\n=== OUTPUT FORMAT (STRICT) ===\nLine 1: ONLY the answer (letter or exact choice text) — NOTHING else on this line\nLine 2: confidence as a number 0-100\nLine 3: one short reason\nRules: NO greeting, NO explanation before line 1, NO markdown (**, *, backticks), NO "Answer:" prefix. Start line 1 directly with the answer.\n`;
         if (t.type === 'radio' || t.type === 'div') {
             p += `\n=== TYPE: SINGLE CHOICE — pick exactly ONE ===\nOPTIONS:\n`;
-            t.options.forEach(o => p += `${o.letter}. ${o.text}\n`);
+            t.options.forEach(o => p += `${o.letter}. ${o.text || (o.imageSrc ? "[GAMBAR - lihat gambar terlampir]" : "")}\n`);
             p += `\nExample output for option b:\nb\n90\nBecause option b matches the fact.`;
             p += strictTail;
         } else if (t.type === 'checkbox') {
             p += `\n=== TYPE: MULTIPLE ANSWERS — pick ALL correct ===\nOPTIONS:\n`;
-            t.options.forEach(o => p += `${o.letter}. ${o.text}\n`);
+            t.options.forEach(o => p += `${o.letter}. ${o.text || (o.imageSrc ? "[GAMBAR - lihat gambar terlampir]" : "")}\n`);
             p += `\nExample output for options b and d:\nb, d\n85\nBecause b and d are correct.`;
             p += strictTail;
         } else if (t.type === 'select') {
@@ -980,9 +1004,8 @@
         if (state.aiCallCount >= CONFIG.MAX_AI_CALLS) return { error: 'Batas AI call' };
         const prompt = buildPrompt(content);
         const hasImages = content.images.length > 0;
-        let imageData = null; const imageList = hasImages ? await imagesToBase64List(content.images) : [];
-        if (!imageList.length && hasImages) { imageData = await combineImagesToBase64(content.images); if (imageData) imageList.push(imageData); }   // fallback: gabung kalau per-image gagal semua
-        log('🖼️ Gemini terima', imageList.length, 'gambar terpisah high-res');
+        const atts = (hasImages || (content.optionImageSrcs && content.optionImageSrcs.length)) ? await buildImageAttachments(content) : [];
+        log('🖼️ Gemini terima', atts.length, 'gambar (soal + opsi) high-res');
         const candidates = await getGeminiModelCandidates(hasImages);   // 👁️ urutan menyesuaikan: gambar → flash penuh duluan
 
         // rotasi round-robin: mulai dari key berikutnya yang terakhir dipakai
@@ -995,7 +1018,7 @@
             for (const model of models) {
                 if (state.aiCallCount >= CONFIG.MAX_AI_CALLS) break;
                 const parts = [{ text: prompt }];
-                imageList.forEach(d => { const m = d.match(/^data:(.+?);base64,(.+)$/); if (m) parts.push({ inlineData: { mimeType: m[1], data: m[2] } }); });
+                atts.forEach(a => { parts.push({ text: a.label + ':' }); const m = a.dataUrl.match(/^data:(.+?);base64,(.+)$/); if (m) parts.push({ inlineData: { mimeType: m[1], data: m[2] } }); });
                 state.aiCallCount++;
                 try {
                     log(`🤖 [Gemini] key#${i + 1} ${maskKey(k)} → ${model}${hasImages ? ' 👁️' : ''} [${state.aiCallCount}/${CONFIG.MAX_AI_CALLS}]`);
@@ -1132,9 +1155,8 @@
         if (state.aiCallCount >= CONFIG.MAX_AI_CALLS) return { error: 'Batas AI call' };
         const prompt = buildPrompt(content);
         const hasImg = content.images.length > 0;
-        let imageList = hasImg ? await imagesToBase64List(content.images) : [];
-        if (hasImg && !imageList.length) { const c = await combineImagesToBase64(content.images); if (c) imageList.push(c); }   // fallback gabung
-        if (hasImg) log(`👁️ [${name}] attach ${imageList.length} gambar terpisah high-res (total ${Math.round(imageList.reduce((s, d) => s + d.length, 0) / 1024)}KB)`);
+        const atts = (hasImg || (content.optionImageSrcs && content.optionImageSrcs.length)) ? await buildImageAttachments(content) : [];
+        if (atts.length) log(`👁️ [${name}] attach ${atts.length} gambar (soal + opsi) high-res`);
         const visionRe = /llama-4|scout|maverick|vision|pixtral|molmo|qvq|gemma-3/i;
         let models = await getProviderModels(name, catalogUrl, apiKey, hasImg ? CONFIG.GROQ_VISION_MODELS : fallbackModels);
         if (hasImg) {   // 👁️ kalo ada gambar: HANYA model vision yang dipake (gpt-oss = text-only, pasti gagal)
@@ -1149,7 +1171,7 @@
             try {
                 log(`🔹 [${name}] coba ${model}${hasImg ? ' 👁️' : ''} [${state.aiCallCount}/${CONFIG.MAX_AI_CALLS}]`);
                 // OpenAI-compatible vision: content = array [{text}, {image_url}]
-                const imgParts = (hasImg && imageList.length) ? [{ type: 'text', text: prompt }, ...imageList.map(d => ({ type: 'image_url', image_url: { url: d } }))] : null;   // 🖼️ v2.7.1: multi-gambar native
+                const imgParts = atts.length ? [{ type: 'text', text: prompt }, ...atts.flatMap(a => [{ type: 'text', text: a.label + ':' }, { type: 'image_url', image_url: { url: a.dataUrl } }])] : null;   // 🖼️ v2.7.2: gambar soal + GAMBAR OPSI berlabel huruf
                 const body = (imgParts && visionRe.test(model)) ? {
                     model,
                     messages: [{ role: 'user', content: imgParts }],
