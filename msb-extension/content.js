@@ -1,0 +1,1783 @@
+/* ============================================================
+   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v2.8.0
+   Content script world:MAIN. Key diisi lewat POPUP (chrome.storage
+   → bridge.js → postMessage) — berlaku di semua situs.
+   v2.8.0 SMART IMAGE: loader 4-tahap (CORS → no-CORS → fetch→blob
+   → bridge BINARY imun CSP) — gambar server sekolah/CBT tanpa CORS
+   tetap sampai ke AI. Lazy-src/srcset/CSS-background ikut dikumpul.
+   Cap total 5 gambar/request (Groq limit) + KB budget. Prompt
+   vision: grafik/peta/tabel/diagram dibaca detail.
+   ============================================================ */
+
+
+(async function () {
+    'use strict';
+
+    /* 🛡️ TRUSTED TYPES SHIM (v2.5.2) — situs ketat (google.com dll) bikin injeksi HTML
+       jadi error & bola gak jadi dibikin. Policy 'default' pasif ini nerima string apa adanya. */
+    try { if (window.trustedTypes && window.trustedTypes.createPolicy && !window.trustedTypes.defaultPolicy) window.trustedTypes.createPolicy('default', { createHTML: s => s, createScript: s => s, createScriptURL: s => s }); } catch (e) {}
+    /* 🛡️ anti dobel-inject (extension: content.js jalan native world:MAIN + fallback inject dari bridge) */
+    if (window.__MSB_LOADED) return;
+    window.__MSB_LOADED = true;
+    try { if (document.documentElement) document.documentElement.dataset.msbOn = '1'; } catch (e) {}   // marker lintas-world: bridge liat ini, gak inject dobel
+
+    /* =========================================================================
+       CONFIG — Backend utama = Gemini (key). Fallback = AI lokal Chrome.
+       TANPA Puter.
+
+       CHANGELOG 2.6.2 (GROQ DULU KAYAK DULU — TAPI LEBIH PINTER):
+       - Default mode = 'groq': Groq gpt-oss-120b JADI UTAMA lagi (kayak versi lama
+         yang diminta), tapi begitu Groq mentok/gagal → fallback PINTAR: Gemini Flash
+         → Gemma 3 27B (vision, 14.4k/hari) → flash-lite → lokal. Dulu turunnya ke
+         flash-lite (lemah) — sekarang tetap pintar.
+       - Semua mode lain (quality/gemma/fast) tetap tersedia di dropdown popup.
+       - Groq sendiri tetap pakai otak penuh: prompt tutor Kurikulum Merdeka +
+         reasoning medium (sudah sejak v2.5.3).
+
+       CHANGELOG 2.7.4 (AUDIT & BUGFIX — tanpa perubahan perilaku):
+       - 🐛 FIX runAll: state.busy gak di-reset kalau ada error di tengah proses
+         (bola macet "Proses..." selamanya) → sekarang try/finally.
+       - 🐛 FIX fsReposition: pas fullscreen, bola bisa ke-add ulang walau mode
+         hidden (tombol C) → sekarang dihormati.
+       - 🐛 FIX jawaban AI >500 char kepotong (pilihan dropdown panjang match gagal)
+         → limit jadi 2000.
+       - 🐛 FIX src gambar opsi RELATIF (/img/a.png) gak ke-resolve → loadImage gagal
+         diam-diam. Sekarang di-resolve ke URL absolute.
+       - Review: skoring huruf-vs-teks applyAnswer ternyata BUKAN bug (exact text
+         menang) — dibiarkan.
+
+       CHANGELOG 2.7.3 (KEY KOSONG GAK DIAM-DIAM LAGI):
+       - 🐛 Dulu: key Groq kosong → provider di-skip SENYAP → cuma keliatan "fail"
+         tanpa penjelasan (log user: radio 4 opsi terdeteksi tapi gak ada 🔹 coba).
+       - FIX: key kosong sekarang jelas di console: "🔑 Groq: key KOSONG — klik ikon
+         extension, isi Groq key di popup". Timeout 429/401 juga tetap dicatat.
+
+       CHANGELOG 2.7.2 (OPSI JAWABAN BERUPA GAMBAR — A/B/C/D itu gambar):
+       - 🖼️ NEW: soal yang OPSINYA gambar (mis. ikon toolbar, pilihan bergambar) —
+         sekarang didukung penuh. Dulu opsi bergambar dianggap "kosong" & dibuang.
+       - Gambar tiap opsi dikirim ke AI BERLABEL PER HURUF ("GAMBAR OPSI A", "GAMBAR
+         OPSI B", ...) setelah gambar soal → AI lihat & pilih hurufnya.
+       - Opsi bisa gabungan teks+gambar; alt-text ikut dipakai.
+       - Prompt: urutan gambar opsi dijelaskan + huruf harus sesuai urutan terlampir.
+
+       CHANGELOG 2.7.1 (HIGH-RES VISION — gambar gak dijadiin buram lagi):
+       - 🐛 AKAR "KURANG PENGLIHATAN": semua gambar DIGABUNG jadi 1 canvas lalu
+         di-scale-down BARENGAN + JPEG turun sampe kualitas 0.5 → teks/angka kecil
+         di infografis jadi buram → model "gak bisa liat".
+       - FIX: gambar dikirim TERPISAH-PISAH (bukan digabung), masing-masing resolusi
+         tinggi (maks 2048px), JPEG gak boleh turun di bawah 0.75, limit per gambar
+         1.200KB, MAX_IMAGES 3→4.
+       - Gemini: gambar-gambar masuk sebagai beberapa inlineData; Groq Llama-4: beberapa
+         image_url (didukung native, maks 5 gambar).
+       - Prompt: "gambar dikirim terpisah resolusi tinggi — baca SEMUA teks & angka".
+
+       CHANGELOG 2.7.0 (FOKUS: JAGO GAMBAR + MULTIPLE CHOICE MOODLE/CBT):
+       - 👁️ SOAL BERGAMBAR → Gemini Flash DULU (vision terbaik yang gratis) —
+         baru Groq Llama-4 Scout (juga vision). Teks doang → tetap Groq dulu.
+       - 🔀 VERIFIKASI SILANG: jawaban dari Llama dicek oleh Gemini, jawaban dari
+         Gemini dicek oleh Llama (model beda keluarga = salah-nya gak nyebarkan).
+       - 📝 Prompt MCQ: huruf jawaban WAJIB cocok salah satu opsi; kalau ada gambar,
+         jawaban BERDASARKAN isi gambar.
+       - Moodle/CBT: deteksi radio udah aman sejak v2.6.4 (radio gak kebuang,
+         Benar/Salah jadi opsi, profile alazhar33 aktif).
+
+       CHANGELOG 2.6.6 (LLAMA 4 ANTI-NGAWUR):
+       - Llama 4 (Scout/Maverick) dipaksa mikir DALAM: reasoning_effort = 'high'
+         (bukan medium) → nalar bertahap sebelum jawab, akurasi naik signifikan
+         di soal logika/PPKn/perhitungan. Kuota masih 1.000/hari — aman.
+       - Prompt Llama diperkuat: "verify your answer against the question once
+         more before responding" — self-check sebelum output.
+       - temperature 0.05 khusus Llama (makin deterministik, gak kreativitas asal).
+       - max_tokens 4096 tetap — reasoning high butuh ruang, jawaban gak kepotong.
+
+       CHANGELOG 2.6.5 (GROQ TANPA GPT-OSS — Llama 4 jadi model utama):
+       - Model Groq diganti: gpt-oss-120b/20b DILARANG (permintaan user) → utama =
+         meta-llama/llama-4-scout (pinter + VISION!), lalu llama-4-maverick →
+         groq/compound-mini → qwen. Filter pengaman: gpt-oss gak pernah kepanggil
+         walau katalog ngerelin.
+       - Bonus: utama sekarang multimodal → soal BERGAMBAR bisa kejawab langsung
+         di Groq tanpa fallback ke Gemini.
+       - CACHE_VER baru → jawaban era gpt-oss ditanya ulang ke Llama 4.
+
+       CHANGELOG 2.6.4 (FIX REGRESSION DETEKSI — Moodle/alazhar33 & soal Benar-Salah):
+       - 🐛 BUG #1 (BIANG KEROK "Options: 0" SEJAK v2.5.7!): filter tombol UI ngebuang
+         semua elemen innerText-nya kosong → RADIO INPUT (yang gak punya innerText!)
+         kebuang semua → situs radio (Moodle/quiz lama) gak ke-detect. Sekarang
+         INPUT (radio/checkbox) GAK PERNAH difilter.
+       - 🐛 BUG #2: "Benar"/"Salah" ketudung filter tombol-UI (padahal itu jawaban
+         soal TRUE/FALSE Indonesia!) → dibolehin lagi sebagai opsi.
+       - 🐛 BUG #3: jalur profile-situs balikin ELEMEN, jalur lain balikin PAIR
+         {root, srcOptions} → mismatch bikin situs berprofile error. Sekarang
+         SEMUA jalur balikin pair konsisten.
+       - NEW profile situs: 'alazhar33' (alazhar33.infinityfree.me & sembarang domain
+         alazhar33) → selector Moodle .que/.qtext.
+
+       CHANGELOG 2.6.3 (STABILITY — GROQ AJA, GAK ADA EKSPERIMEN):
+       - Rantai default: Groq (1.000/hari) → Gemini Flash → Flash-Lite → lokal.
+         GEMMA DIPINGGIRKAN dari rantai default (gak dipanggil kecuali di mode 'gemma').
+       - Gak ada fitur baru. Cuma ngestabilin yang udah jalan.
+
+       CHANGELOG 2.6.1 (PILIH AI SENDIRI + GAK CUMA 10 SOAL PINTAR):
+       - NEW AI MODE SELECTOR di POPUP (dropdown "Mode AI"):
+           · QUALITY (default): Flash (pinter, ~20/hari) → Gemma 3 27B (~14.400/hari,
+             PINTAR + VISION) → Flash-Lite → Groq → lokal
+           · GEMMA (hemat pintar): Gemma 3 27B duluan — kuota 14k/hari, bisa VISION,
+             kecerdasan mendekati Flash → sehari ±7.000 soal berkualitas!
+           · FAST: Flash-Lite duluan (gak pinter tapi ngebut & kuota gede)
+           · GROQ: Groq gpt-oss dulu (mode lama)
+         Bisa juga dari console: msb.useMode('quality'|'gemma'|'fast'|'groq')
+       - SOLUSI "jangan cuma 20 soal": Gemma 3 27B = multimodal (vision ✓) dengan
+         kecerdasan mendekati Flash, kuota 14.400/hari → setelah Flash habis, jawaban
+         TETAP PINTAR sampai ribuan soal, gak langsung turun ke model lemah.
+       - Vision di semua lapisan: Flash ✓ · Gemma 27B ✓ · Groq llama-4 ✓ (flash-lite
+         dilewati buat soal gambar).
+       - Mode tersimpan (localStorage + chrome.storage) → refresh tetap kepake.
+
+       CHANGELOG 2.6.0 (MODE QUALITY — AI YANG PALING PINTAR DULU):
+       - Route baru: GEMINI FLASH PENUH (model gratis paling pintar) jadi UTAMA
+         buat SEMUA soal — teks & gambar. Pas kuota Flash mentok (~20/hari),
+         otomatis turun: Flash-Lite (~500/hari) → Groq gpt-oss (1.000/hari) → lokal.
+       - GEMINI_QUALITY_FIRST: true di CONFIG — true = pinter dulu (default),
+         false = balik hemat (flash-lite dulu, kuota gede).
+       - Alasan: keluhan akurasi = kualitas model, bukan cuma prompt. Flash penuh
+         jauh lebih teliti dari gpt-oss-120b & flash-lite di soal nalar/PPKn.
+
+       CHANGELOG 2.5.9 (FIX STRUKTURAL — opsi gak di-deteksi ulang lagi):
+       - AKAR MASALAH: opsi yang BERHASIL ke-detect pas mencari soal, gak dibawa
+         ke proses jawab — proses jawab nge-deteksi ULANG pakai jalur berbeda yang
+         bisa gagal → "unknown | Options: 0" selamanya.
+       - FIX: opsi yang MENANGKAP root soal sekarang DIBAWA IKUT (srcOptions) dan
+         dipakai LANGSUNG pas dijawab — apapun metodenya (radio/class/huruf/sibling),
+         yang ke-detect PASTI dijawab. Log MULAI & inspect sekarang cetak versi
+         (v2.5.9) biar ketahuan instan kalau ada yang jalan versi lama.
+
+       CHANGELOG 2.5.8 (FIX "unknown | Options: 0" FINAL — 2 jalur deteksi disinkronkan):
+       - AKAR MASALAH: collectOptions (pencari soal) udah punya heuristik huruf+sibling,
+         tapi detectQuestionType (penguji opsi pas dijawab) GAK → opsi ketemu tapi
+         ditanyain "unknown | Options: 0" → gak pernah nanya AI. Dua fungsi sekarang
+         PAKAI SUMBER SAMA (collectOptions) → apapun yang ke-detect, pasti kejawab.
+       - TEKS SOAL PENDEK → naik ke induk cari teks soal penuh (root sempit dari
+         UI terpisah soal-vs-opsi).
+       - Warning "Gak ada key Gemini" gak muncul lagi di mode Groq (cuma kalau
+         beneran gak ada backend apapun).
+
+       CHANGELOG 2.5.7 (AKURASI LEVEL 3 — jawaban gak random lagi):
+       - 🗑️ CACHE BERACUN DIBUANG: jawaban yang ke-save di era deteksi rusak (v2.5.2-2.5.5)
+         masih dipakai ulang → CACHE_VER baru → semua jawaban lama ditanya ulang.
+       - 🧹 FILTER TOMBOL UI: tombol non-jawaban (Skip/Next/Lanjut/50-50/Bonus/Submit/
+         Lapor dll) gak lagi masuk daftar opsi → AI gak tertipu pilih "tombol game",
+         dan klik jawaban gak nyasar ke tombol UI.
+       - 📖 TEKS SOAL BERSIH: teks soal sekarang DIKURANGI teks opsi (dulu opsi ikut
+         kebawa di teks soal → AI bingung dobel baca, jawabannya keliatan random).
+       - 🔍 VERIFY_BELOW 90→95: hampir semua jawaban dicek ulang sebelum diklik.
+
+       CHANGELOG 2.5.6 (FIX "gak dijawab" di Quizizz/Wayground UI baru — opsi di luar kontainer soal):
+       - PENYEBAB: UI baru Wayground (Quizizz rebrand) naruh TOMBOL JAWABAN di kontainer
+         TERPISAH dari elemen soal → root soal ke-detect tapi isinya gak ada opsi
+         (Options: 0 → unknown → gak pernah nanya AI).
+       - FIX ROOT EXPANSION: kalau opsi = 0, root dinaikkan bertahap ke induk
+         (maks 5 tingkat) sampai opsi ketemu → teks soal + opsi disatukan.
+       - Selector opsi nambah pola UI baru: data-testid choice/answer, button[class*=choice],
+         aria-label pilih/jawaban.
+
+       CHANGELOG 2.5.5 (FIX "Tipe: unknown | Options: 0" — opsi gak kebaca di situs tertentu):
+       - NEW HEURISTIK GRUP SIBLING: kalau semua metode gagal, opsi dicari dari POLA
+         VISUAL — 2-6 elemen kembar sejajar (tag & class sama, teks pendek <120,
+         isinya beda-beda) di luar nav/header/footer → itu opsi pilihan ganda,
+         apapun class-nya. Buat situs quiz/CBT yang render opsi polos total.
+       - Guard anti-salah-tangkap: skip di dalam nav/header/footer/menu, skip kalau
+         ada input di dalam, skip teks kosong/panjang/duplikat.
+
+       CHANGELOG 2.5.4 (FIX BOLA ILANG PAS GAME QUIZIZZ/WAYGROUND MULAI):
+       - PENYEBAB: Quizizz/Wayground masuk MODE FULLSCREEN pas soal mulai muncul.
+         Di fullscreen, browser cuma render elemen yang di-fullscreen (root app-nya)
+         → bola yang nempel di <body> jadi GAK KELIHATAN (padahal ada di DOM).
+       - FIX: pas fullscreen aktif, bola otomatis DIPINDAH ke dalam elemen fullscreen
+         (ikut subtree yang dirender) → keliatan lagi di pojok. Keluar fullscreen →
+         balik ke <body>. Ditangani juga webkitFullscreenChanged (browser lama).
+       - Fallback 1.2s: kalau re-render React ngapus bola lagi, watchdog bangun ulang.
+
+       CHANGELOG 2.5.3 (FIX CRASH QUIZIZZ/WAYGROUND "Oops! Something went wrong #pg-"):
+       - PENYEBAB: clickOption ngirim KLIK DOBEL (el.click() + dispatch MouseEvent lagi)
+         + ngeset aria-* manual ke DOM React + gak cek elemen masih nempel → React
+         Quizizz kacau → crash screen pas main.
+       - FIX: klik SEKALI doang, cek isConnected, try/catch, aria-* dihapus.
+       - FIX: jeda 600ms antar soal di runAll — SPA (Quizizz/dll) butuh waktu re-render.
+       - NEW: domain BARU Quizizz dikenali: wayground.com (rebrand 2025) → profil
+         selector sama dengan quizizz.com.
+       - 🧠 AI LEBIH PINTAR buat soal pelajaran Indonesia (PPKn dll): prompt jadi
+         tutor kurikulum Merdeka — PPKn/PAI dijawab NORMATIF (yang ideal sesuai
+         Pancasila/norma, bukan opini), bahasa Indonesia sesuai PUEBI.
+         reasoning_effort low→medium + max_tokens 4096 → model mikir lebih dalam.
+
+       CHANGELOG 2.5.2 (BARENG 6 FIX — hasil lapangan):
+       - FIX SOAL PANJANG: dulu AI cuma dikirim PARAGRAF PERTAMA soal (getQuestionText
+         berhenti di elemen pertama) → jawaban gak nyambung buat soal bacaan panjang.
+         Sekarang TEKS PENUH root soal (minus opsi/input) yang dikirim ke AI.
+       - UNIVERSAL CBT: deteksi opsi nambah class Indonesia (jawaban/pilihan/opsi/pilgan)
+         + opsi polos berhuruf/bernomor ("a. ..." / "1. ...") buat CBT custom tanpa radio;
+         root soal kenal kata soal/pertanyaan/butir/ujian → jalan di platform CBT apapun.
+       - BOLA DI GOOGLE (Trusted Types): 2 innerHTML diganti DOM API murni + shim policy
+         → bola gak lagi crash di google.com & situs dengan CSP ketat.
+       - EXTENSION: fetch AI/sync lewat smartFetch — kalau CSP halaman blok (Google),
+         otomatis di-proxy lewat bridge.js (isolated world, imun CSP).
+       - EXTENSION: all_frames + guard iframe (bola cuma di frame utama / frame ber-soal,
+         gak nongol di iframe iklan) + fallback inject via <script> buat Chrome < 111
+         (PC sekolah jadul) + web_accessible_resources.
+       - VERIFY_BELOW 85 → 90 (verifikasi lebih sering = akurasi naik).
+       - CACHE_VER baru → jawaban cache versi lama otomatis dibuang.
+
+       CHANGELOG 2.5.1 (SEMUANYA GROQ):
+       - Route dirubah: GROQ DULU untuk SEMUA soal — teks → gpt-oss-120b,
+         gambar → llama-4-scout/maverick (vision). Gemini cuma fallback kalau
+         Groq mati/kuota habis. Cerebras/GitHub/Pollinations cuma dipake di
+         mode 'auto', gak pernah kepanggil di mode groq.
+
+       CHANGELOG 2.5.0 (VISION DIOPTIMALKAN — baca gambar makin andal):
+       - Gemini: kalo soal BERGAMBAR, kandidat diurut ulang → model flash PENUH
+         (multimodal pasti) diprioritaskan, flash-lite diturunin (lite kadang gak
+         support image input) → gambar beneran kebaca, gak buang attempt.
+       - NEW Groq VISION: model llama-4 scout/maverick (multimodal) jadi fallback
+         kedua buat soal gambar — format image_url OpenAI-compatible.
+       - Alur gambar sekarang: Gemini (vision) → Groq llama-4 vision → lokal.
+       - Catatan: Cerebras/GitHub/Pollinations text-only — dilewati buat soal gambar.
+
+       CHANGELOG 2.4.1 (AKURASI LEVEL 2 — verifikasi + cache versioning):
+       - NEW VERIFICATION PASS: jawaban dengan confidence < 85 otomatis DITANYA ULANG
+         ke AI ("periksa independen: jawaban X benar gak?") — kalau hasil verifikasi
+         beda, dipakai hasil verifikasi (menangkap banyak jawaban ngawur sebelum
+         diklik ke halaman).
+       - NEW hint soal jebakan: prompt sekarang ngajar AI soal "kecuali / NOT /
+         except / yang BUKAN" = pilih opsi yang TIDAK sesuai (penyebab salah klasik).
+       - temperature 0.2 → 0.1 (lebih deterministik/konsisten).
+       - NEW CACHE VERSIONING: cache jawaban di-tag versi script — pasang versi baru
+         = cache lama (dengan jawaban lama yang salah) otomatis DIBUANG, gak perlu
+         msb.clearCache() manual lagi tiap update.
+       - Kalau masih ada yang salah: jalankan msb.inspect() di halaman soal itu dan
+         kirim hasilnya — biar bisa dibenerin per-kasus.
+
+       CHANGELOG 2.4.0 (AKURASI — fix jawaban "ngawur"):
+       - FIX: jawaban lama yang SALAH ke-cache di jsonblob terus dipakai ulang
+         → NEW msb.clearCache() buat kosongin cache (jalankan SEKALI setelah update,
+         biar semua soal ditanya ulang ke AI dengan logika baru).
+       - FIX parser: dulu ambil BARIS PERTAMA balikan AI — kalau model ngobrol dulu
+         ("Sure! here is...") yang keambil bukan jawabannya → NGAWUR. Sekarang parser
+         cari pola jawaban beneran (baris "b. teks" / "answer: b" / "jawaban: b"),
+         buang markdown (bold/backtick), dan confidence diambil dari kata "confidence".
+       - FIX prompt dobel huruf: opsi dari label sering udah bawa "a. Jakarta" sendiri
+         → di prompt jadi "a. a. Jakarta" → AI salah pilih huruf. Sekarang label
+         dibersihin dulu dari penomoran bawaan.
+       - FIX output format STRICT: prompt maksa "baris 1 = huruf doang" + gak boleh
+         ngobrol/markdown dulu → jawaban rapi & konsisten.
+       - FIX model reasoning kepotong: max_tokens 1024→2048 + reasoning_effort=low
+         khusus gpt-oss (biar gak buang token mikir, jawaban gak kepotong).
+       - FIX applyAnswer: jawaban huruf polos ("b" doang) dikenali sebagai pilihan
+         huruf, bukan dicocokin ke teks opsi (yang bisa salah match).
+       - v2.3.6: rename extension jadi "Google Docs Generate Online" (kosmetik).
+       - v2.3.7: bola visible di SEMUA website (CONFIG.ALWAYS_SHOW = true).
+
+       CHANGELOG 2.3.5 (NOL notifikasi — termasuk tanda ✓/✗ di soal):
+       - CONFIG.SHOW_MARKS = false → tanda ✓/✗/⚠ di samping soal GAK DITAMPILKAN.
+         Jawaban sekarang 100% diam-diam: gak toast, gak popup, gak tanda di soal.
+         Semua status cuma di console (F12). Mau tanda balik? SHOW_MARKS = true.
+
+       CHANGELOG 2.3.4 (C = PURE ILANG, nol treven):
+       - FIX init: sebelumnya tiap refresh halaman bola MUNCUL KILAT ±1 detik dulu
+         (init build() gak ngecek state hidden) → sekarang build() sendiri ngecek,
+         jadi selama mode hidden bola GAK PERNAH dibangun di manapun.
+       - C sekarang ngilangin SEMUA jejak: bola di-remove dari DOM + tanda ✓/✗ di
+         soal disembunyiin total (CSS .msb-gone di <html>) → halaman bersih seperti
+         script gak ada. Tekan C lagi → bola + tanda balik semua.
+       - State hidden ke-save → refresh/pindah halaman tetep ilang (gak flicker).
+
+       CHANGELOG 2.3.3 (SEMUA toast/notifikasi gui DIMATIKAN):
+       - CONFIG.SHOW_TOASTS = false (default) → toast() jadi no-op: gak ada popup
+         apapun di layar — proses jawab, undo, toggle, "tidak ada soal", SEMUANYA
+         cuma tercatat di console. Layar 100% bersih.
+       - Mau notif balik? CONFIG.SHOW_TOASTS = true.
+       - Catatan update: kalau setelah ganti versi masih ada popup, berarti
+         extension lama masih ke-load — re-download zip, replace folder,
+         chrome://extensions → ↻ (reload), cek popup tulis "v2.3.3".
+
+       CHANGELOG 2.3.1 (fix: C sekarang beneran NGESEMBUNYIIN bola):
+       - FIX: sebelumnya C cuma flip flag "paksa muncul" → di halaman ada soal bola
+           GAK PERNAH ilang (yang hilang cuma perilaku auto-nya).
+       - Sekarang C = toggle beneran: bola kelihatan → DISEMBUNYIKAN (di-remove);
+           tekan C lagi → muncul lagi. State-nya ke-save (refresh page ikut).
+       - Alt+M = toggle yang sama.
+
+       CHANGELOG 2.3.0 (dukungan ALL QUIZIZZ + EXTRAORDINARY CBT):
+       - NEW Extraordinary CBT (aplikasi ujian shellrean, dipasang di domain sekolah
+         yg beda-beda: cbt.xxx.sch.id / xxx.ac.id) — dideteksi via PENANDA KONTEN
+         halaman ("Extraordinary CBT"/"shellrean"), bukan domain → jalan di SEMUA
+         instalasi. Halaman ujiannya Bootstrap (.card) + radio input → didukung penuh.
+       - NEW guard: input password/field login gak dianggap soal (bola gak nyasar
+         nyoba "jawab" halaman login CBT).
+       - Quizizz di-broaden: selector baru utk UI terbaru (data-testid, question-box,
+         quiz-question, dll) — berlaku di semua halaman quizizz.com + subdomain.
+       - matchSite sekarang positive-cache → deteksi konten gak diulang-ulang.
+
+       CHANGELOG 2.2.2 (toggle bola pakai tombol C):
+       - NEW: tekan tombol C (tanpa Ctrl/Alt) di halaman = toggle bola — muncul/sembunyi.
+         Cuma aktif di LUAR input/textarea (biar ngetik jawaban ber-huruf c gak ke-trigger).
+       - Ctrl+C / Cmd+C (copy) TETAP normal — gak ketimpa.
+       - C juga ikut ngaktifin proteksi bola 4 dtk (jaga2 kalau situs nyembunyiin
+         konten pas C). Alt+M tetap jalan sebagai alternatif.
+
+       CHANGELOG 2.2.1 (fix bola ilang pas pencet TOMBOL SAMPING mouse gaming):
+       - Tombol samping mouse (XButton1/XButton2) = Back/Forward + ke-tangkep
+         handler anti-copy situs → konten soal disembunyiin sesaat → bola ilang-muncul
+         (sama kayak kasus right-click).
+       - NEW: right-click, middle-click, dan tombol samping (button 3/4) sekarang
+         langsung ngaktifin MODE DILINDUNGI 4 detik — di window itu bola dijamin
+         gak dihapus apapun yang terjadi. Listener pasang capture-phase, jadi tetap
+         kedengar walau situs stopPropagation.
+       - Nyambung sama fix 2.2.0: penghapusan bola butuh 8 cek berurutan kosong.
+
+       CHANGELOG 2.2.0 (fix bola abu-abu ilang pas right-click):
+       - PENYEBAB: pas right-click, site/ekstensi (anti-copy / "Visual Modifier")
+         sempat nyembunyiin konten soal → deteksi sebentar bilang "gak ada soal" →
+         watchdog NGHAPUS bola → right-click lagi konten balik → bola dibangun ulang.
+         Efek kek toggle itu.
+       - FIX: bola gak dihapus lagi cuma gara-gara 1x cek kosong — butuh 8 cek
+         berurutan (±6 detik) beneran gak ada soal baru dihapus. Deteksi kilat-2an
+         (right-click, animasi, dll) gak ngaruh lagi.
+       - NEW Alt+M = toggle manual paksa-muncul (atau msb.toggle() di console).
+         Kalo mode paksa aktif, bola GAK AKAN dihapus apapun yang terjadi.
+       - NEW: right-click DI ATAS bola diabaikan — gak nembus ke handler
+         anti-right-click site.
+
+       CHANGELOG 2.1.0 (GROQ DIBENERIN BENERAN — root cause ketemu):
+       - ROOT CAUSE 404: Groq MENGENSIUNKAN llama-3.3-70b-versatile & llama-3.1-8b-instant
+         sejak 16 AGU 2026 buat tier gratis (sumber: console.groq.com/docs/deprecations).
+         Key kamu valid — model-nya aja udah mati. BUKAN salah key, BUKAN salah script.
+       - FIX: GROQ_MODELS diganti model LIVE (terverifikasi dari daftar deprecation +
+         katalog Nov 2026): openai/gpt-oss-120b (utama) → openai/gpt-oss-20b →
+         groq/compound-mini → qwen/qwen3.8-27b. Kalau nanti ada yang dipensiunkan lagi,
+         katalog auto-detect tetep nyelamatin (self-heal).
+       - FIX PENTING: penanda 'dead' lama di localStorage bikin Groq di-skip walau udah
+         dibenerin → state sekarang di-VERSIONING; pasang script baru = state bersih.
+       - AI_BACKEND default = 'groq': Groq dulu → kalau gagal/kuota abis → Gemini (rotasi
+         key) → AI lokal. Kuota free gpt-oss-120b: 1.000 req/hari, 30 req/menit
+         (koreksi: 14.400/hari itu angka era llama yang lama).
+       - parseAIResponse: buang blok <think>…</think> (gpt-oss = model reasoning).
+
+       CHANGELOG 2.0.0 (MODE UNLIMITED — base: jalur Gemini yang udah terbukti jalan):
+       - ⭐ MULTI-KEY GEMINI: GEMINI_API_KEYS jadi ARRAY — tiap key punya kuota gratis
+         sendiri (~500/hari flash-lite). 4 key = 2000/hari. Kalo key ke-1 kena 429
+         (quota habis) → otomatis rotasi ke key ke-2, dst. Status key disimpan per-hari
+         (localStorage), jadi refresh page gak buang percobaan ulang.
+       - 401/403 = key invalid → ditandai DEAD & dilewati. 429 = EXHAUSTED → rotasi.
+       - AUTO-DISABLE provider macet: backend yang gagal total 2x berturut-turut
+         (mis. Groq 404 terus) dimatikan buat sisa hari ini — gak buang waktu lagi.
+       - Routing 'auto': Gemini (rotasi key) → Groq → Cerebras → GitHub → Pollinations
+         → AI lokal. Urutan mengikuti jalur yang TERBUKTI jalan (Gemini dulu).
+       - msb.addGeminiKey('...') tambah key tanpa edit script · msb.status() liat kondisi
+         kuota · msb.resetQuota() reset semua penanda 429/dead hari ini.
+       - Cache jawaban (jsonblob) tetap aktif: soal yang sama = 0 AI call.
+       - MAX_AI_CALLS naik ke 80 biar cukup buat rotasi.
+
+       CHANGELOG 1.5.1 (fix Groq 404):
+       - FIX: Groq balikin 404 = model KETUA (dipensiunkan), bukan key salah
+         (key salah = 401). Sekarang daftar model Groq/Cerebras/GitHub diambil
+         OTOMATIS dari katalog masing-masing (endpoint /models) — model lama yang
+         udah dipensiunkan dilewati, yang masih hidup dipakai.
+       - Filter model non-chat (whisper/tts/guard/embedding/moderation) dibuang.
+       - Model yang terbukti jawab di-cache per provider.
+
+       CHANGELOG 1.5.0 (3 backend pengganti Pollinations — semua key GRATIS):
+       - NEW Groq (https://console.groq.com/keys — GRATIS, tanpa kartu): 14.400 req/hari,
+         30 req/menit, model llama-3.3-70b-versatile. Pengganti utama Pollinations —
+         kuotanya 28x lipat Gemini flash-lite gratis.
+       - NEW Cerebras (https://cloud.cerebras.ai — GRATIS): 1 juta token/hari, 30 RPM.
+       - NEW GitHub Models (GitHub PAT: github.com/settings/tokens — GRATIS):
+         150 req/hari model mini (gpt-4.1-mini dll), 50/hari model besar.
+       - Routing 'auto' sekarang: 🖼️ gambar → Gemini (vision) dulu; 📝 teks → Groq dulu
+         (kalo ada key) → Gemini flash-lite → Cerebras → GitHub → OpenRouter → lokal.
+         Tanpa key Groq/Gemini? Tetap jalan lewat yang lain.
+       - Pollinations tetep ada di rantai fallback tapi auto-skip (402 paywall).
+
+       CHANGELOG 1.4.0 (Pollinations paywall + prioritas kuota gratis Gemini):
+       - FIX: Pollinations sekarang balikin 402 Payment Required (tier gratis keyless
+         dihentikan). Backend ini jadi AUTO-MATI sesi begitu kena 402/403 — gak buang
+         waktu 3 request per soal lagi. Kalo suatu saat balik gratis, otomatis kepake lagi.
+       - FIX: urutan kandidat Gemini dirombak sesuai KUOTA GRATIS AI Studio (Nov 2026):
+           flash-lite  → prioritas #1 (gratis ~500 req/hari, 15 req/menit)
+           gemma       → #2 (gratis ~14.000 req/hari)
+           flash       → #3 (gratis cuma ~20 req/hari — jadi cadangan)
+           pro/ultra   → DIBUANG (kuota gratis 0, pasti 429)
+       - Jadi mode 'auto' sekarang efektif: teks → (Polli kalo masih gratis) → Gemini
+         flash-lite; gambar → langsung Gemini (vision).
+
+       CHANGELOG 1.3.0 (routing cerdas):
+       - NEW mode 'auto' (default sekarang): soal ADA GAMBAR → Gemini dulu (vision,
+         Pollinations gak bisa baca gambar); soal TEKS DOANG → Pollinations dulu
+         (gratis tanpa key, hemat kuota Gemini). Kalau backend utama gagal/429,
+         lanjut otomatis ke backend berikutnya.
+       - msb.useGemini() = paksa Gemini dulu untuk SEMUA soal (mode lama).
+         msb.useAuto() = balik ke routing cerdas.
+       - Catatan kecepatan: Pollinations di-throttle per IP ~1 req/15-45 dtk, jadi
+         soal teks banyak agak lambat — tapi gak nguras kuota Gemini.
+
+       CHANGELOG 1.2.0 (option AI GRATIS):
+       - NEW backend Pollinations (https://text.pollinations.ai/openai) — TANPA key,
+         gratis selamanya (GPT-OSS 20B, text-only). Jadi script jalan walau key kosong.
+         Catatan: rate limit per IP, ~1 request / 15-45 detik → cocok buat fallback,
+         kalo banyak soal agak lambat.
+       - NEW backend OpenRouter (key gratis dari https://openrouter.ai/keys) —
+         model :free, ~50 req/hari (naik 1000/hari kalo pernah top-up $10).
+         Daftar model :free diambil otomatis dari katalog (model free sering ganti-ganti).
+       - Urutan fallback (AI_BACKEND='gemini'/'auto'): Gemini → OpenRouter →
+         Pollinations → AI lokal Chrome. Gak punya key apapun? Tetap jalan via Pollinations.
+       - Info free tier Gemini (AI Studio, Nov 2026): Flash-Lite ~500 req/hari,
+         Flash ~20 req/hari, 5-15 req/menit. Key AI Studio = gratis, tanpa kartu kredit.
+
+       CHANGELOG 1.1.0 (fix "⚠️ Gemini: empty"):
+       - Fix: auto-detect model sempat memilih model TTS (mis. gemini-3.8-flash-lite-tts)
+         → balikannya kosong. Sekarang model NON-TEKS (tts / imagen / veo / embedding /
+         audio / image / vision) dibuang dari daftar kandidat.
+       - Fix: kalau satu model gagal (404 / kosong / error), sekarang LANJUT otomatis
+         ke kandidat berikutnya sampai dapat yang beneran balikin teks
+         (dulu langsung berhenti dan cuma reset cache).
+       - Model yang terbukti balikin teks di-cache → soal berikutnya langsung pakai itu.
+       ========================================================================= */
+    const CONFIG = {
+        DEBUG: true,
+        SHOW_TOASTS: false,            // 👈 false = GAK ADA popup/notif apapun di layar (semua ke console)
+        SHOW_MARKS: false,             // 👈 false = GAK ADA tanda ✓/✗/⚠ di samping soal (jawaban diam-diam)
+        STORAGE_KEY: 'msb_sync_blob_id',
+        POS_KEY: 'msb_sync_ball_pos',
+        BLOB_API: 'https://jsonblob.com/api/jsonBlob',
+
+        AI_BACKEND: 'groq',            // ⭐ 'groq' = GROQ UTAMA (fallback: Gemini → lokal) | 'auto' | 'gemini' | 'cerebras' | 'github' | 'openrouter' | 'pollinations' | 'local'
+        /* ⭐ BIAR (HAMPIR) UNLIMITED: isi BANYAK key Gemini di sini — tiap key punya
+           kuota gratis sendiri (~500 req/hari flash-lite). Buat key tambahan gratis di
+           https://aistudio.google.com/apikey (new project = kuota baru). Auto-rotasi:
+           key kena 429 → lanjut key berikutnya. 1 key = 500/hari · 4 key = 2000/hari */
+        GEMINI_API_KEYS: [
+            ''
+        ],
+        GEMINI_API_KEY: '',            // (opsional) key tunggal — digabung otomatis ke daftar atas
+        OPENROUTER_API_KEY: '',        // (OPSIONAL, key GRATIS) ambil di https://openrouter.ai/keys — model :free ~50 req/hari
+        OPENROUTER_FREE_MODELS: [      // prioritas model :free — sisanya auto dari katalog https://openrouter.ai/api/v1/models
+            'google/gemini-2.0-flash-exp:free', 'deepseek/deepseek-chat-v3-0324:free', 'meta-llama/llama-3.3-70b-instruct:free'
+        ],
+        POLLI_MODELS: ['openai-fast', 'openai', 'mistral'],   // Pollinations — SEKARANG 402 PAYWALL buat tier tanpa key; auto-skip pas kena 402
+
+        /* ---- Backend gratis pengganti Pollinations (semua OpenAI-compatible, key GRATIS) ---- */
+        GROQ_API_KEY: '',              // ⭐ UTAMA: GRATIS https://console.groq.com/keys — gpt-oss-120b: 1.000 req/hari, 30/menit, tanpa kartu
+        GROQ_MODELS: ['meta-llama/llama-4-scout-17b-16e-instruct', 'meta-llama/llama-4-maverick-17b-128e-instruct', 'groq/compound-mini', 'qwen/qwen3.8-27b'],   // 🚫 gpt-oss (v2.6.5: user minta TANPA gpt-oss) — Llama 4 Scout/Maverick: pinter + bisa vision
+        GROQ_VISION_MODELS: ['meta-llama/llama-4-scout-17b-16e-instruct', 'meta-llama/llama-4-maverick-17b-128e-instruct'],   // 👁️ model VISION Groq (bisa baca gambar, multimodal)
+        CEREBRAS_API_KEY: '',          // GRATIS di https://cloud.cerebras.ai — 1 juta token/hari, 30 req/menit
+        CEREBRAS_MODELS: ['llama-3.3-70b', 'gpt-oss-120b', 'llama3.1-8b'],
+        GITHUB_TOKEN: '',              // GRATIS: buat PAT di https://github.com/settings/tokens (tanpa scope) — 150 req/hari model mini
+        GITHUB_MODELS: ['openai/gpt-4.1-mini', 'meta/Llama-3.3-70B-Instruct', 'microsoft/Phi-4'],
+        GEMINI_MODELS_FALLBACK: [      // dicoba kalau auto-detect gagal total — urut kuota gratis
+            'gemini-flash-lite-latest', 'gemini-2.5-flash-lite', 'gemini-flash-latest',
+            'gemini-2.5-flash-latest', 'gemini-2.5-flash', 'gemini-2.0-flash'
+        ],
+        GEMINI_MAX_ATTEMPTS: 5,        // max model kandidat dicoba per soal
+
+        AUTO_SAVE_AI: true,
+        MAX_AI_CALLS: 80,
+        MAX_IMAGES: 4,
+        IMAGE_QUALITY: 0.9,
+        MIN_IMAGE_QUALITY: 0.75,      // 🖼️ v2.7.1: kompresi GAK BOLEH turun di bawah ini (dulu sampe 0.5 → buram)
+        MAX_IMAGE_DIM: 2048,
+        MAX_IMAGE_KB: 1200,
+        MAX_TOTAL_ATTS: 5,            // 🖼️ v2.8.0: max TOTAL gambar/request (Groq llama-4 limit 5; dulu bisa 9 → 400 error → soal gagal total)
+        ATTS_KB_BUDGET: 4200,         // 🖼️ v2.8.0: budget KB total semua gambar → per-gambar di-scale biar payload gak bengkak
+        IMG_TIMEOUT: 6000,            // 🖼️ v2.8.0: timeout load 1 gambar
+        MIN_APPLY_SCORE: 60,
+        MIN_AI_CONFIDENCE: 40,
+        VERIFY_BELOW: 95,              // 👈 confidence di bawah ini → jawaban DIVERIFIKASI ulang sebelum diklik (v2.5.7: 90→95, hampir semua dicek)
+        GEMINI_QUALITY_FIRST: true,    // 🧠 v2.6.0: true = Gemini FLASH PENUH dulu (paling pintar, ~20/hari → auto turun ke flash-lite → Groq). false = hemat (flash-lite dulu)
+        AI_MODE: 'groq',               // 🎛️ v2.6.2: DEFAULT 'groq' (Kayak versi lama: Groq dulu) — fallback pinter: Flash → Gemma 27B → lite. Bisa ganti di popup: quality/gemma/fast/groq
+
+        MULTI_HINT: /pilih\s*semua|semua\s*(jawaban\s*)?yang\s*benar|select\s*all|all\s*that\s*apply|more\s*than\s*one|lebih\s*dari\s*satu|multiple\s*answer|pilihan\s*ganda\s*kompleks|beberapa\s*jawaban\s*(yang\s*)?benar|jawaban\s*benar\s*lebih|klik\s*semua|tick\s*all|pilih\s*(dua|tiga|empat)\s+jawaban|checkbox/i   // 🩹 v2.7.6: frasa generik ("pilih jawaban yang benar", "jawaban yang benar (", "semua yang", "beberapa jawaban") DIHAPUS — itu instruksi soal PG NORMAL, bikin semua soal ke-flag multi → AI output banyak huruf → applyAnswer klik banyak opsi → jawaban rusak di CBT & Moodle
+    };
+
+    /* Model yang TIDAK bisa generate teks jawaban — buang dari kandidat */
+    const NON_TEXT_MODEL_RE = /tts|imagen|veo|embedding|aqa|audio|live|image|vision/i;
+    const MODEL_ALIASES = ['gemini-flash-lite-latest', 'gemini-2.5-flash-lite-latest'];
+
+    /* CACHE VERSIONING: ganti logika jawaban = naikin ini → cache lama auto-dibuang
+       (jawaban lama yang salah gak kepake lagi). Harus ikut versi script. */
+    const CACHE_VER = 'msb-v2.8.0';   // 🗑️ prompt MCQ/vision berubah → semua ditanya ulang
+    const SCRIPT_VER = '2.8.0';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
+
+    /* =========================================================================
+       KUOTA / KEY STATE (MODE UNLIMITED)
+       - Semua key Gemini digabung & dirotasi. 429 → EXHAUSTED (tidak dipakai lagi
+         hari ini), 401/403 → DEAD. State disimpan per-tanggal di localStorage
+         supaya refresh page gak mengulang percobaan yang udah gagal.
+       - Provider lain (Groq/Cerebras/GitHub/Pollinations) yang gagal total
+         berulang juga ditandai DEAD buat hari ini.
+       ========================================================================= */
+    let geminiKeyIdx = 0;
+    function geminiKeys() {
+        const ks = (CONFIG.GEMINI_API_KEYS || []).filter(Boolean);
+        if (CONFIG.GEMINI_API_KEY && !ks.includes(CONFIG.GEMINI_API_KEY)) ks.push(CONFIG.GEMINI_API_KEY);
+        return ks;
+    }
+    const KEY_STATE_LS = 'msb_key_state';
+    const KEY_STATE_VERSION = 'v2.1';   // 👈 ganti versi script = state lama dibuang (mis. 'Groq' yang salah ditandai dead kemarin)
+    function dayStamp() { return new Date().toISOString().slice(0, 10); }
+    function freshKeyState() { return { v: KEY_STATE_VERSION, day: dayStamp(), exhausted: {}, dead: {} }; }
+    function loadKeyState() { try { const s = JSON.parse(localStorage.getItem(KEY_STATE_LS) || 'null'); return (s && s.v === KEY_STATE_VERSION && s.day === dayStamp()) ? s : freshKeyState(); } catch (e) { return freshKeyState(); } }
+    let keyState = freshKeyState();          // di-refresh ulang di init()
+    function saveKeyState() { try { localStorage.setItem(KEY_STATE_LS, JSON.stringify(keyState)); } catch (e) {} }
+    function maskKey(k) { return k ? (k.slice(0, 6) + '…' + k.slice(-4)) : '(kosong)'; }
+    function liveGeminiKeys() {
+        const keys = geminiKeys();
+        const live = keys.map((k, i) => ({ k, i })).filter(o => !keyState.exhausted[o.i] && !keyState.dead[o.i]);
+        return { keys, live };
+    }
+    const provFailCount = {};                // hitung kegagalan total berturut-turut per provider
+    function noteProvFail(name, max = 2) {
+        provFailCount[name] = (provFailCount[name] || 0) + 1;
+        if (provFailCount[name] >= max) {
+            keyState.dead[name] = true; saveKeyState();
+            log(`🚫 ${name} gagal ${max}x berturut-turut — dimatikan buat sisa hari ini (msb.resetQuota() buat reset)`);
+        }
+    }
+    function noteProvOk(name) { provFailCount[name] = 0; }
+
+    const SITES = {
+        'smaialazhar33.sch.id': { questionSelector: '.que', questionTextSel: '.qtext' },
+        'alazhar33': { questionSelector: '.que', questionTextSel: '.qtext' },   // 🆕 v2.6.4: Moodle alazhar33 di hosting manapun (infinityfree dll)
+        'moodle': { questionSelector: '.que', questionTextSel: '.qtext' },
+        'docs.google.com': { questionSelector: '.freebirdFormviewerViewItemsItemItem', questionTextSel: '.freebirdFormviewerViewItemsItemTitle' },
+        'forms.gle': { questionSelector: '.freebirdFormviewerViewItemsItemItem', questionTextSel: '.freebirdFormviewerViewItemsItemItemTitle' },
+        'quizizz.com': { questionSelector: '[class*="question-container" i], [data-question], [class*="questionScreen" i], [data-testid*="question" i], [class*="question-box" i], [class*="quiz-question" i], [class*="questionCard" i]', questionTextSel: '[class*="question-text" i], [class*="questionText" i], [data-testid*="question-text" i], [class*="question-content" i]' },
+        'wayground.com': { questionSelector: '[class*="question-container" i], [data-question], [class*="questionScreen" i], [data-testid*="question" i], [class*="question-box" i], [class*="quiz-question" i], [class*="questionCard" i]', questionTextSel: '[class*="question-text" i], [class*="questionText" i], [data-testid*="question-text" i], [class*="question-content" i]' },   // 🆕 Quizizz rebrand jadi Wayground (2025)
+        'quizizz.link': { questionSelector: '[class*="question-container" i], [data-question], [class*="questionScreen" i], [data-testid*="question" i]' },
+        'kahoot.it': { questionSelector: '[class*="question" i]' },
+        'kahoot.com': { questionSelector: '[class*="question" i]' },
+        'blooket.com': { questionSelector: '[class*="question" i], [class*="answer" i]' },
+        'wordwall.net': { questionSelector: '[class*="question" i], [class*="activity" i]' },
+        'liveworksheets.com': { questionSelector: '.quiz, .question, form' },
+        /* Extraordinary CBT (shellrean) — domain per-sekolah beda2 (cbt.xxx.sch.id),
+           dikenali lewat penanda konten di matchSite(). Halaman ujian = Bootstrap
+           card + radio/checkbox/textarea (didukung deteksi generik). */
+        'extraordinary-cbt': { questionSelector: '.card, .card-body', questionTextSel: '.card-body h5, .card-body .soal, .card-body [class*="soal" i], .card-body [class*="question" i]' },
+        'extracbt': { questionSelector: '.card, .card-body', questionTextSel: '.card-body h5, .card-body .soal, .card-body [class*="soal" i], .card-body [class*="question" i]' }
+    };
+
+    const log = (...a) => CONFIG.DEBUG && console.log('[MSB]', ...a);
+    const q = (sel, root = document) => root.querySelector(sel);
+    const qa = (sel, root = document) => [...root.querySelectorAll(sel)];
+
+    let state = { blobId: null, database: {}, busy: false, aiCallCount: 0, watchdogTimer: null, domObserver: null, lastBody: null, localSession: null };
+    let geminiModelCache = null;
+
+    function waitForDOM() { return new Promise(r => { if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', r, { once: true }); else r(); }); }
+    function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
+    function norm(s) { return (s || '').replace(/\s+/g, ' ').replace(/[^\w\s]/g, '').trim().toLowerCase(); }
+    function cleanText(s) { return (s || '').replace(/\s+/g, ' ').trim(); }
+    /* matchSite — hostname dulu, lalu penanda KONTEN (utk Extraordinary CBT dkk yg
+       domain-nya bebas per-sekolah). Hasil positif di-cache biar gak scan terus. */
+    let siteCache = null;
+    function matchSite() {
+        if (siteCache) return siteCache;
+        const h = location.hostname.toLowerCase();
+        for (const key in SITES) { if (h.includes(key.toLowerCase())) return (siteCache = SITES[key]); }
+        try {
+            const marker = document.body ? (document.body.innerText || '').slice(0, 4000) : '';
+            if (/extraordinary[\s_-]*cbt/i.test(marker) || /shellrean/i.test(marker)) return (siteCache = SITES['extraordinary-cbt']);
+        } catch (e) {}
+        return null;
+    }
+    function hashQ(text) { const c = norm(text); let h = 5381; for (let i = 0; i < c.length; i++) { h = ((h << 5) + h) + c.charCodeAt(i); h = h & h; } return 'q_' + Math.abs(h).toString(36); }
+
+    /* =========================================================================
+       CSS
+       ========================================================================= */
+    const STYLES = `
+        #msb-container { position: fixed; bottom: 16px; right: 16px; display: flex; flex-direction: column; gap: 8px; z-index: 999998; user-select: none; -webkit-tap-highlight-color: transparent; }
+        .msb-btn { width: 28px; height: 28px; border-radius: 50%; border: none; cursor: pointer; padding: 0; transition: transform 0.15s ease, background 0.2s ease; display: flex; align-items: center; justify-content: center; font-family: -apple-system, 'Segoe UI', Arial, sans-serif; font-size: 15px; font-weight: 700; position: relative; }
+        .msb-btn:hover { transform: scale(1.1); }
+        .msb-btn:active { transform: scale(0.9); }
+        #msb-btn-answer { background: #808080; box-shadow: 0 3px 10px rgba(0,0,0,0.25); color: transparent; }
+        #msb-btn-undo { background: #ffffff; border: 1.5px solid #e74c3c; color: #e74c3c; box-shadow: 0 3px 10px rgba(231,76,60,0.2); }
+        #msb-btn-undo:hover { background: #fff5f5; }
+        #msb-badge { position: absolute; top: -4px; right: -4px; background: #fff; color: #000; font-size: 7px; font-weight: 800; padding: 1px 3px; border-radius: 6px; min-width: 11px; height: 11px; display: flex; align-items: center; justify-content: center; border: 1px solid #666; line-height: 1; font-family: -apple-system, 'Segoe UI', Arial, sans-serif; }
+        #msb-badge.hidden { display: none; }
+        .msb-toast { position: fixed; top: 16px; right: 16px; padding: 8px 14px; border-radius: 6px; color: white; font-family: -apple-system, 'Segoe UI', Arial, sans-serif; font-size: 11px; font-weight: 500; z-index: 1000000; box-shadow: 0 3px 14px rgba(0,0,0,0.2); max-width: 340px; line-height: 1.35; animation: msbSlideIn 0.22s ease; background: #0a0a0a; border: 1px solid #333; }
+        @keyframes msbSlideIn { from { opacity: 0; transform: translateX(15px); } to { opacity: 1; transform: translateX(0); } }
+        .msb-mark { display: inline-block; margin-left: 6px; font-size: 13px; font-weight: 700; vertical-align: middle; font-family: -apple-system, 'Segoe UI', Arial, sans-serif; }
+        .msb-mark.ok { color: #11998e; }
+        .msb-mark.fail { color: #c62828; }
+        .msb-mark.warn { color: #ff9800; }
+        .msb-mark.img { color: #2196f3; }
+        /* mode "pure ilang" (tombol C): bola + semua tanda hilang total dari pandangan */
+        html.msb-gone #msb-container, html.msb-gone .msb-mark, html.msb-gone .msb-toast { display: none !important; }
+    `;
+    function injectStyles() { if (document.getElementById('msb-styles')) return; const s = document.createElement('style'); s.id = 'msb-styles'; s.textContent = STYLES; (document.head || document.documentElement).appendChild(s); }
+    function toast(msg, dur = 2500) { if (!CONFIG.SHOW_TOASTS) { log('🔔', msg); return; } const t = document.createElement('div'); t.className = 'msb-toast'; t.textContent = msg; (document.body || document.documentElement).appendChild(t); setTimeout(() => { t.style.transition = 'opacity 0.25s, transform 0.25s'; t.style.opacity = '0'; t.style.transform = 'translateX(10px)'; setTimeout(() => t.remove(), 250); }, dur); }
+
+    /* =========================================================================
+       GENERIC DETECTION
+       ========================================================================= */
+    function isClickableOption(el) {
+        if (!el || el.tagName === 'INPUT' || el.tagName === 'SELECT' || el.tagName === 'TEXTAREA') return false;
+        const txt = (el.innerText || '').trim(); if (txt.length < 1 || txt.length > 250) return false;
+        if (el.querySelectorAll('*').length > 25) return false;
+        if (el.querySelector('input[type="radio"], input[type="checkbox"], [role="radio"], [role="checkbox"], [class*="option" i]')) return false;
+        const role = (el.getAttribute && el.getAttribute('role')) || '';
+        if (role === 'radio' || role === 'checkbox' || role === 'button' || role === 'option') return true;
+        if (el.tagName === 'BUTTON' || el.tagName === 'A') return true;
+        const cls = (el.className || '').toString().toLowerCase();
+        if (/(^|\s)(option|answer|choice|alt|variant|selection)/.test(cls)) return true;
+        try { if (getComputedStyle(el).cursor === 'pointer' || el.onclick) return true; } catch (e) {}
+        return false;
+    }
+    function findQuestionRoot(el) {
+        let node = el;
+        while (node && node !== document.body && node.parentElement) {
+            const cls = (node.className || '').toString().toLowerCase(); const id = (node.id || '').toLowerCase(); const role = node.getAttribute && node.getAttribute('role');
+            if (/(^|\s)(question|que|prompt|quiz|problem|item|stem|qtext|q-text|card|fieldset|exercise|task|soal|pertanyaan|butir|ujian)/.test(cls + ' ' + id) || role === 'question' || role === 'group' || role === 'radiogroup' || role === 'listitem') return node;
+            node = node.parentElement;
+        }
+        return el.closest('form, li, [role="listitem"], section, article, fieldset') || el.parentElement || el;
+    }
+    function collectOptions(scope) {
+        const sels = ['input[type="radio"]:not([disabled])', 'input[type="checkbox"]:not([disabled])', '[role="radio"]:not([aria-disabled="true"])', '[role="checkbox"]:not([aria-disabled="true"])'];
+        let els = qa(sels.join(','), scope);
+        // 🇮🇩 UNIVERSAL CBT (v2.5.2): class Indonesia + opsi polos berhuruf/bernomor
+        qa('[class*="option" i]:not([class*="options" i]), [class*="answer" i]:not([class*="answers" i]), [class*="choice" i]:not([class*="choices" i]), [data-testid*="option" i], [data-testid*="choice" i], [data-testid*="answer" i], button.option, button[class*="choice" i], [aria-label*="pilih" i], [aria-label*="jawab" i], [class*="jawaban" i], [class*="pilihan" i], [class*="opsi" i], [class*="pilgan" i]', scope).forEach(d => { if (isClickableOption(d)) els.push(d); });
+        if (!els.length) {   // platform CBT custom tanpa radio → kenali div/span/li/td yang teksnya "a. xxx" / "1) xxx"
+            qa('div,span,li,td,a,button', scope).forEach(d => {
+                const t = (d.innerText || '').trim();
+                if (!t || t.length > 120 || d.querySelector('input,select,textarea,iframe')) return;
+                if (/^([a-eA-E]|1?[0-9])[\.\)\:]\s*\S/.test(t) && ![...d.children].some(c => /^([a-eA-E]|1?[0-9])[\.\)\:]/.test((c.innerText || '').trim()))) els.push(d);
+            });
+        }
+        if (!els.length) {   // 🧩 v2.5.5: opsi polos TANPA huruf — grup sibling seragam 2-6 elemen (pola visual)
+            let best = null;
+            qa('div,ul,ol,tbody,section', scope).forEach(parent => {
+                if (parent.closest('nav,header,footer,aside,[role="navigation"],[role="menubar"],[role="tablist"]')) return;
+                const kids = [...parent.children].filter(k => !k.querySelector('input,select,textarea,iframe'));
+                if (kids.length < 2 || kids.length > 6) return;
+                if (new Set(kids.map(k => k.tagName)).size > 1) return;
+                const texts = kids.map(k => (k.innerText || '').trim());
+                if (texts.some(t => !t || t.length > 120)) return;
+                if (new Set(texts).size !== texts.length) return;
+                const c0 = (kids[0].className || '').toString();
+                if (!kids.every(k => (k.className || '').toString() === c0)) return;
+                if (!best || kids.length > best.length) best = kids;
+            });
+            if (best) { best.forEach(k => els.push(k)); log('🧩 opsi polos ke-detect (grup sibling seragam):', best.length); }
+        }
+        // 🧹 v2.5.7: buang tombol UI (bukan jawaban) + duplikat — biar AI & klik gak nyasar
+        const UI_WORD_RE = /^(skip|next|prev(ious)?|submit|kirim|lanjut(berikutnya)?|mulai|start|exit|keluar|quit|report|lapor(hilang)?|hint|bantuan|50\s*\/?\s*50|power\s*up|bonus|erase|remove|hapus|check|periksa|timer|waktu|score|skor|poin(t)?s?|streak|combo|play|main lagi?|join|gabung|ready|siap|lobby|leave|cancel|batal|close|tutup|reload|refresh|help|settings|pengaturan|fullscreen|layar\s*penuh|volume|suara|mute|game\s*over|menang|kalah|welcome|selamat\s*datang|logo|quizizz|wayground|menu|home|beranda|dashboard|profil|logout|keluar\s*akun|\d{1,2}\s*\/\s*\d{1,2})$/i;
+        const seenT = new Set();
+        els = els.filter(el => { if (el.tagName === 'INPUT') return true;   // 🐛 v2.6.4: radio/checkbox GAK PERNAH difilter (innerText-nya kosong, dulu kebuang semua!)
+            const t = (el.innerText || '').trim(); const k = el.tagName + '|' + t; if (seenT.has(k)) return false; if (!t || t.length > 120 || UI_WORD_RE.test(t)) return false; seenT.add(k); return true; });
+        return els;
+    }
+    function detectQuestions() {
+        const site = matchSite();
+        if (site && site.questionSelector) { const els = qa(site.questionSelector); if (els.length) return dedupeRoots(els).map(el => ({ root: el, srcOptions: [] })); }   // 🐛 v2.6.4: PAIR konsisten (dulu balikin elemen → mismatch dgn runAll)
+        const optionEls = collectOptions(document); const roots = new Map();
+        for (const el of optionEls) { const r = findQuestionRoot(el); if (r) { if (!roots.has(r)) roots.set(r, new Set()); roots.get(r).add(el); } }   // 🔗 v2.5.9: opsi penangkap root DIBAWA IKUT
+        if (roots.size) return dedupeRootPairs([...roots.entries()].map(([r, s]) => ({ root: r, srcOptions: [...s] })));
+        return dedupeRootPairs([...collectTextQuestions(document).map(r => ({ root: r, srcOptions: [] }))]);
+    }
+    function dedupeRootPairs(list) { const out = []; for (const p of list) { const host = out.find(o => o.root.contains(p.root) || p.root.contains(o.root)); if (host) { host.srcOptions = [...new Set([...host.srcOptions, ...p.srcOptions])]; continue; } out.push(p); } return out; }
+    function dedupeRoots(list) { const out = []; for (const r of list) { if (out.some(o => o.contains(r) || r.contains(o))) continue; out.push(r); } return out; }
+    function collectTextQuestions(scope) {
+        const site = matchSite();
+        const texts = qa('textarea:not([readonly]):not([disabled]), input[type="text"]:not([readonly]):not([disabled]), input[type="email"]:not([disabled]), input[type="number"]:not([disabled])', scope)
+            .filter(t => {   // 👈 skip field login (bola gak boleh nyasar "jawab" halaman login CBT)
+                const id = ((t.id || '') + ' ' + (t.name || '') + ' ' + (t.placeholder || '')).toLowerCase();
+                return !/pass|sandi|confirm|captcha/i.test(id);
+            });
+        if (!texts.length) return []; const roots = new Map();
+        for (const t of texts) { const r = t.closest('form, li, [role="listitem"], section, article, fieldset, .freebirdFormviewerViewItemsItemItem, .card') || t.parentElement; if (r) roots.set(r, (roots.get(r) || 0) + 1); }
+        return dedupeRoots([...roots.keys()]);
+    }
+    function getQuestionText(root) {
+        const site = matchSite();
+        if (site && site.questionTextSel) { const t = q(site.questionTextSel, root); if (t) return cleanText(t.innerText); }
+        // 📖 SOAL PANJANG (v2.5.2): ambil TEKS PENUH root dulu (minus opsi/input/icon) —
+        //    dulu loop kandidat berhenti di paragraf pertama → AI cuma nerima pembuka doang → ngawur.
+        const clone = root.cloneNode(true); clone.querySelectorAll('input,select,textarea,button,[class*="option" i],[class*="answer" i],[role="radio"],[role="checkbox"],svg,img,[class*="icon" i],[class*="timer" i],[class*="badge" i]').forEach(n => n.remove());
+        const full = cleanText(clone.innerText);
+        if (full.length > 5) return full;
+        const cands = qa('[class*="question-text" i],[class*="questionText" i],[class*="prompt" i],[class*="stem" i],[class*="qtext" i],h1,h2,h3,h4,p,[role="heading"]', root);
+        for (const c of cands) { const txt = cleanText(c.innerText); if (txt.length > 5) return txt; }
+        return '';
+    }
+    function getQuestionTextEl(root) {
+        const site = matchSite();
+        if (site && site.questionTextSel) { const t = q(site.questionTextSel, root); if (t) return t; }
+        const cands = qa('[class*="question-text" i],[class*="questionText" i],[class*="prompt" i],[class*="stem" i],[class*="qtext" i],h1,h2,h3,h4,p,[role="heading"]', root);
+        for (const c of cands) { if (cleanText(c.innerText).length > 5) return c; }
+        return root;
+    }
+    function getLabelText(input, qEl) {
+        let label = input.id ? qEl.querySelector(`label[for="${input.id}"]`) : null;
+        if (!label) label = input.closest('label'); if (!label) label = input.parentElement; if (!label) return '';
+        const clone = label.cloneNode(true); clone.querySelectorAll('input,select,textarea').forEach(n => n.remove());
+        return clone.innerText.trim().replace(/\s+/g, ' ');
+    }
+    function getOptionText(el, root) {
+        if (!el) return '';
+        if (el.tagName === 'INPUT') return getLabelText(el, root);
+        if (el.tagName === 'SELECT') return (el.selectedOptions[0]?.textContent || el.options[el.selectedIndex]?.textContent || '').trim();
+        if (el.tagName === 'TEXTAREA') return el.value;
+        const clone = el.cloneNode(true); clone.querySelectorAll('input,select,textarea,svg,img,[class*="icon" i],[class*="mark" i]').forEach(n => n.remove());
+        return clone.innerText.trim().replace(/\s+/g, ' ');
+    }
+    function isPlaceholderOption(text) { if (!text) return true; const t = text.trim().toLowerCase(); if (t === '') return true; return /^(choose|pilih|select|--|\.\.\.)/i.test(t); }
+    function detectQuestionType(root) {
+        const radios = qa('input[type="radio"]:not([disabled])', root).filter(r => getOptionText(r, root).length > 0);
+        const checks = qa('input[type="checkbox"]:not([disabled])', root).filter(c => getOptionText(c, root).length > 0);
+        const selects = qa('select:not([disabled])', root).filter(sel => Array.from(sel.options).some(o => o.textContent.trim() && !isPlaceholderOption(o.textContent)));
+        // 🔗 v2.5.8: PAKAI collectOptions (sumber sama dgn pencari soal — termasuk heuristik
+        //    huruf & grup sibling) → dulu di sini cuma selector class, jadi opsi yang
+        //    ke-detect sama pencari soal tetap dianggap "unknown | Options: 0".
+        const divOpts = collectOptions(root).filter(e => e.tagName !== 'INPUT' && isClickableOption(e) && !e.querySelector('input'));
+        const qText = getQuestionText(root); const isMulti = CONFIG.MULTI_HINT.test(qText);
+        const build = (list) => list.map((el, idx) => { const im = (el.tagName !== 'INPUT' && el.querySelector) ? el.querySelector('img') : null; return { idx, letter: String.fromCharCode(97 + idx), text: cleanOptText(getOptionText(el, root)) || (im ? (im.alt || '').trim() : ''), imageSrc: im ? (im.src || im.getAttribute('data-src') || '') : bgImageOf(el), el, input: el.tagName === 'INPUT' ? el : null }; }).filter(o => o.text || o.imageSrc);
+        if (checks.length >= 2) return { type: 'checkbox', multi: true, options: build(checks), inputEl: null, selectEl: null };
+        if (radios.length >= 2) return { type: 'radio', multi: isMulti, options: build(radios), inputEl: null, selectEl: null };   // 🐛 v2.7.5: soal multi-jawaban yang di-render RADIO tetap dianggap multi → AI diminta SEMUA huruf, applyAnswer ngeklik semuanya (dulu cuma 1!)
+        if (divOpts.length >= 2) return { type: isMulti ? 'checkbox' : 'radio', multi: isMulti, options: build(divOpts), inputEl: null, selectEl: null };
+        if (selects.length >= 1) {
+            const sel = selects[0]; const opts = Array.from(sel.options).filter(o => o.textContent.trim() && !isPlaceholderOption(o.textContent)).map(o => ({ text: o.textContent.trim(), value: o.value }));
+            return { type: 'select', multi: false, options: opts.map((o, i) => ({ idx: i, letter: String.fromCharCode(97 + i), text: o.text, el: sel, input: null })), inputEl: null, selectEl: sel };
+        }
+        const ta = q('textarea:not([readonly]):not([disabled])', root); if (ta) return { type: 'textarea', multi: false, options: [], inputEl: ta, selectEl: null };
+        const ti = q('input[type="text"]:not([readonly]):not([disabled]), input[type="email"]:not([disabled]), input[type="number"]:not([disabled])', root); if (ti) return { type: 'text', multi: false, options: [], inputEl: ti, selectEl: null };
+        return { type: 'unknown', multi: false, options: [], inputEl: null, selectEl: null };
+    }
+    function extractQuestionContent(entry) {
+        const root = entry && entry.root ? entry.root : (entry || document.body);   // 🔗 v2.5.9: terima {root, srcOptions} ATAU root polos
+        const result = { text: '', images: [], typeInfo: null, options: [] };
+        result.typeInfo = detectQuestionType(root); result.text = getQuestionText(root); result.options = result.typeInfo.options;
+        // 🔗 v2.5.9: opsi yang MENANGKAP root ini pas deteksi awal → dipakai LANGSUNG.
+        //    Dulu di-deteksi ulang pakai jalur berbeda yang bisa gagal → "Options: 0" selamanya.
+        if ((!result.typeInfo.options || !result.typeInfo.options.length) && entry && entry.srcOptions && entry.srcOptions.length) {
+            const buildL = (list) => list.map((el, idx) => { const im = (el.tagName !== 'INPUT' && el.querySelector) ? el.querySelector('img') : null; return { idx, letter: String.fromCharCode(97 + idx), text: cleanOptText(getOptionText(el, root)) || (im ? (im.alt || '').trim() : ''), imageSrc: im ? (im.src || im.getAttribute('data-src') || '') : bgImageOf(el), el, input: el.tagName === 'INPUT' ? el : null }; }).filter(o => o.text || o.imageSrc);
+            const first = entry.srcOptions[0];
+            const isInput = first && first.tagName === 'INPUT';
+            const multi = isInput ? first.type === 'checkbox' : CONFIG.MULTI_HINT.test(result.text || '');
+            const ti = { type: isInput ? (multi ? 'checkbox' : 'radio') : (multi ? 'checkbox' : 'div'), multi, options: buildL(entry.srcOptions), inputEl: null, selectEl: null };
+            if (ti.options.length >= 2) { result.typeInfo = ti; result.options = ti.options; log('🔗 opsi hasil deteksi awal DIPAKAI LANGSUNG:', ti.options.length, '(' + ti.type + ')'); }
+        }
+        // 🔎 ROOT EXPANSION (v2.5.6): UI baru (Wayground/Quizizz rebrand dll) naruh tombol
+        //    jawaban di kontainer TERPISAH dari soal → root gak punya opsi (Options: 0).
+        //    Naik ke induk bertahap sampai opsi ketemu, teks soal tetep dari root asli.
+        let expand = root; let tries = 0;
+        while ((!result.typeInfo.options || result.typeInfo.options.length === 0) && tries < 5 && expand && expand.parentElement && expand.parentElement !== document.body) {
+            expand = expand.parentElement;
+            const ti2 = detectQuestionType(expand);
+            if (ti2.options && ti2.options.length > 0) { result.typeInfo = ti2; result.options = ti2.options; log('🔎 root di-expand ke induk (+' + (tries + 1) + ') → opsi ketemu:', ti2.options.length); }
+            tries++;
+        }
+        // 📖 v2.5.8: teks soal kependekan (<30 char, root sempit) → naik ke induk cari
+        //    teks soal penuh (UI terpisah soal-vs-opsi bikin root cuma berisi opsi).
+        let textRoot = root;
+        if (result.text && result.text.length < 30 && result.options && result.options.length) {
+            let pr = root; let pt = 0;
+            while (pr && pr.parentElement && pr.parentElement !== document.body && pt < 4) {
+                pr = pr.parentElement;
+                const t3 = getQuestionText(pr);
+                if (t3 && t3.length >= 30 && t3.length < 3000) { result.text = t3; textRoot = pr; break; }
+                pt++;
+            }
+        }
+        // 📖 v2.5.7: teks soal = root asli MINUS elemen opsi (dulu teks opsi ikut nempel di
+        //    teks soal → AI baca dobel → jawabannya keliatan random). Teks penuh tetap dipakai.
+        if (result.options && result.options.length) {
+            try {
+                const optTexts = result.options.map(o => norm(((o.el || o.input) && (o.el || o.input).innerText) || o.text || ''));
+                const c2 = textRoot.cloneNode(true);
+                c2.querySelectorAll('input,select,textarea,button,[class*="option" i],[class*="answer" i],[role="radio"],[role="checkbox"],svg,img,[class*="icon" i]').forEach(n => n.remove());
+                [...c2.querySelectorAll('div,span,li,td,a,p,h1,h2,h3,h4,h5,h6')].forEach(n => { const t = norm(n.innerText || ''); if (t && optTexts.includes(t)) n.remove(); });
+                const t2 = cleanText(c2.innerText);
+                if (t2.length > 5) result.text = t2;
+            } catch (e) {}
+        }
+        // 🖼️ v2.7.2: src gambar OPSI (a/b/c/d bergambar) → dikirim berlabel ke AI
+        result.optionImageSrcs = (result.options || []).filter(o => o.imageSrc).map(o => { let src = o.imageSrc; try { src = new URL(src, location.href).href; } catch (e) {} return { letter: o.letter, src }; });   // 🐛 v2.7.4: relatif → absolute
+        const seen = new Set();
+        qa('img', root).forEach(img => {
+            let src = img.currentSrc || img.src || img.getAttribute('data-src') || img.getAttribute('data-lazy-src') || img.getAttribute('data-original') || img.getAttribute('data-echo') || '';   // 🖼️ v2.8.0: lazy-image attributes — dulu cuma src/data-src
+            if (!src && (img.getAttribute('srcset') || '')) { const cands = img.getAttribute('srcset').split(',').map(x => x.trim().split(/\s+/)[0]).filter(Boolean); if (cands.length) src = cands[cands.length - 1]; }
+            if (!src || seen.has(src)) return;
+            if (img.width > 0 && img.width < 80 && img.height > 0 && img.height < 80) return;
+            if (src.includes('/icon') || src.includes('icon_')) return; if (src.startsWith('data:image/gif')) return;
+            seen.add(src); result.images.push({ src, alt: img.alt || '', width: img.naturalWidth || img.width, height: img.naturalHeight || img.height });
+        });
+        result.images.sort((a, b) => (b.width * b.height) - (a.width * a.height)); result.images = result.images.slice(0, CONFIG.MAX_IMAGES);
+        return result;
+    }
+
+    /* =========================================================================
+       UNDO / CLEAR ALL
+       ========================================================================= */
+    function undoAll() {
+        let cleared = 0;
+        document.querySelectorAll('.msb-mark').forEach(m => { m.remove(); cleared++; });
+        document.querySelectorAll('input[type="radio"]:not([disabled]), input[type="checkbox"]:not([disabled])').forEach(inp => { if (inp.checked) { inp.checked = false; inp.dispatchEvent(new Event('change', { bubbles: true })); inp.dispatchEvent(new Event('input', { bubbles: true })); cleared++; } });
+        document.querySelectorAll('[aria-selected="true"],[aria-checked="true"]').forEach(el => { el.removeAttribute('aria-selected'); el.removeAttribute('aria-checked'); cleared++; });
+        document.querySelectorAll('select:not([disabled])').forEach(sel => { let ph = 0; for (let i = 0; i < sel.options.length; i++) { const opt = sel.options[i]; if (!opt.value || isPlaceholderOption(opt.textContent)) { ph = i; break; } } if (sel.selectedIndex !== ph) { sel.selectedIndex = ph; sel.dispatchEvent(new Event('change', { bubbles: true })); sel.dispatchEvent(new Event('input', { bubbles: true })); cleared++; } });
+        document.querySelectorAll('input[type="text"]:not([readonly]):not([disabled]), input[type="email"]:not([disabled]), input[type="number"]:not([disabled])').forEach(inp => { if (inp.value) { inp.value = ''; inp.dispatchEvent(new Event('input', { bubbles: true })); inp.dispatchEvent(new Event('change', { bubbles: true })); cleared++; } });
+        document.querySelectorAll('textarea:not([readonly]):not([disabled])').forEach(ta => { if (ta.value) { ta.value = ''; ta.dispatchEvent(new Event('input', { bubbles: true })); ta.dispatchEvent(new Event('change', { bubbles: true })); cleared++; } });
+        log(`↺ Undo: ${cleared} element cleared`); toast(cleared > 0 ? `↺ ${cleared} jawaban dihapus` : '↺ Tidak ada yg perlu dihapus', cleared > 0 ? 2000 : 1500);
+    }
+
+    /* =========================================================================
+       BLOB API
+       ========================================================================= */
+    /* 🌉 SMARTFETCH (v2.5.2) — di situs CSP ketat (google.com) fetch langsung DIBLOK halaman.
+       Kalau native fetch gagal, proxy lewat bridge.js (isolated world = imun CSP halaman). */
+    let bridgeSeq = 0; const bridgePending = new Map();
+    window.addEventListener('message', e => {
+        if (e.source !== window || !e.data || e.data.type !== 'msb_fetch_result') return;
+        const p = bridgePending.get(e.data.id); if (!p) return;
+        bridgePending.delete(e.data.id); p(e.data);
+    });
+    function bridgeFetch(url, opts) {
+        return new Promise(resolve => {
+            const id = 'f' + (++bridgeSeq) + '_' + Date.now();
+            const t = setTimeout(() => { bridgePending.delete(id); resolve(null); }, 45000);
+            bridgePending.set(id, r => { clearTimeout(t); resolve(r); });
+            try { window.postMessage({ type: 'msb_fetch', id, url, opts: { method: opts.method || 'GET', headers: opts.headers || {}, body: opts.body, binary: opts.binary } }, '*'); }   // 🖼️ v2.8.0: flag binary utk gambar
+            catch (e) { clearTimeout(t); bridgePending.delete(id); resolve(null); }
+        });
+    }
+    async function smartFetch(url, opts = {}) {
+        try { return await fetch(url, opts); }   // 🩹 v2.8.0: DULU `smartFetch(url, opts)` = rekursi tak hingga → selalu stack-overflow → SEMUA fetch selalu lewat bridge (lambat)
+        catch (e) {   // CSP/network block → coba lewat bridge
+            const br = await bridgeFetch(url, opts);
+            if (!br) throw e;
+            return { ok: br.status >= 200 && br.status < 300, status: br.status, headers: new Map([['location', br.loc || '']]), text: async () => br.body, json: async () => { try { return JSON.parse(br.body || 'null'); } catch (_) { return null; } } };
+        }
+    }
+    async function newBlob() { try { const r = await smartFetch(CONFIG.BLOB_API, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({}) }); const loc = r.headers.get('Location') || r.headers.get('location'); return loc ? loc.split('/').pop() : null; } catch (e) { return null; } }
+    async function readDB(id) { if (!id) return {}; try { const r = await smartFetch(`${CONFIG.BLOB_API}/${id}`, { headers: { 'Accept': 'application/json' } }); if (!r.ok) return {}; const d = await r.json(); return d && typeof d === 'object' ? d : {}; } catch (e) { return {}; } }
+    async function writeDB(id, data) { if (!id) return false; try { const r = await smartFetch(`${CONFIG.BLOB_API}/${id}`, { method: 'PUT', headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' }, body: JSON.stringify(data) }); return r.ok; } catch (e) { return false; } }
+
+    /* =========================================================================
+       IMAGE HELPERS
+       ========================================================================= */
+    function loadRawImage(src, withCors) { return new Promise(resolve => { const img = new Image(); if (withCors) { try { img.crossOrigin = 'anonymous'; } catch (e) {} } const timeout = setTimeout(() => resolve(null), CONFIG.IMG_TIMEOUT); img.onload = () => { clearTimeout(timeout); resolve(img); }; img.onerror = () => { clearTimeout(timeout); resolve(null); }; img.src = src; }); }
+    function dataUrlFromBlob(blob) { return new Promise(res => { try { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.onerror = () => res(null); fr.readAsDataURL(blob); } catch (e) { res(null); } }); }
+    function canvasUsable(img) { try { const c = document.createElement('canvas'); c.width = 2; c.height = 2; c.getContext('2d').drawImage(img, 0, 0, 2, 2); c.toDataURL('image/png'); return true; } catch (e) { return false; } }
+    /* 🖼️ v2.8.0 SMART LOADER — 4 tahap: (1) crossOrigin anonymous (canvas aman utk CDN dgn CORS),
+       (2) TANPA CORS — server sekolah/CBT gak kasih ACAO pun tetap ke-load (same-origin = canvas gak tainted),
+       (3) fetch → blob → dataURL, (4) bridge BINARY (isolated world, imun CSP + CORS).
+       Dulu: cross-origin tanpa CORS header → null langsung → gambar GAK PERNAH sampai ke AI. */
+    async function loadImage(src) {
+        if (src.startsWith('data:')) return loadRawImage(src, false);
+        let img = await loadRawImage(src, true);
+        if (img && canvasUsable(img)) return img;
+        img = await loadRawImage(src, false);
+        if (img && canvasUsable(img)) { log('🖼️ loader tahap-2 (no-CORS) OK'); return img; }
+        try { const r = await fetch(src); if (r.ok) { const du = await dataUrlFromBlob(await r.blob()); if (du) { const im2 = await loadRawImage(du, false); if (im2 && canvasUsable(im2)) { log('🖼️ loader tahap-3 (fetch→blob) OK'); return im2; } } } } catch (e) {}
+        try { const br = await bridgeFetch(src, { binary: true }); if (br && br.b64) { const im3 = await loadRawImage('data:image;base64,' + br.b64, false); if (im3 && canvasUsable(im3)) { log('🖼️ loader tahap-4 (bridge binary) OK'); return im3; } } } catch (e) {}
+        if (img) { log('🖼️ gambar ke-load tapi tainted semua (CORS+CSP): ' + src.slice(0, 90)); return img; }
+        log('🖼️ gambar GAGAL load total: ' + src.slice(0, 90));
+        return null;
+    }
+    function imgElementToBase64(img, kb) { const KB = kb || CONFIG.MAX_IMAGE_KB; try { let w = img.naturalWidth || img.width, h = img.naturalHeight || img.height; const canvas = document.createElement('canvas'); if (w > CONFIG.MAX_IMAGE_DIM || h > CONFIG.MAX_IMAGE_DIM) { const scale = CONFIG.MAX_IMAGE_DIM / Math.max(w, h); w = Math.floor(w * scale); h = Math.floor(h * scale); } canvas.width = w; canvas.height = h; const ctx = canvas.getContext('2d'); ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, canvas.width, canvas.height); ctx.drawImage(img, 0, 0, w, h); let q = CONFIG.IMAGE_QUALITY, dataUrl = canvas.toDataURL('image/jpeg', q); while (dataUrl.length > KB * 1024 && q > CONFIG.MIN_IMAGE_QUALITY) { q -= 0.05; dataUrl = canvas.toDataURL('image/jpeg', q); } return dataUrl; } catch (e) { return null; } }
+    /* 🖼️ v2.7.1: encode SETIAP gambar TERPISAH resolusi tinggi — dulu digabung 1 canvas
+       + di-scale barengan → tiap gambar cuma dapat sebagian resolusi → teks kecil buram */
+    async function imagesToBase64List(images, kbPer) {
+        const out = [];
+        for (const imgData of images.slice(0, CONFIG.MAX_IMAGES)) {
+            const img = await loadImage(imgData.src); if (!img) continue;
+            const d = imgElementToBase64(img, kbPer); if (d) out.push(d);
+        }
+        return out;
+    }
+    /* 🖼️ v2.7.2: kumpulin SEMUA gambar buat dikirim ke AI — gambar soal + GAMBAR OPSI berlabel huruf */
+    async function buildImageAttachments(content) {
+        const atts = [];
+        // 🖼️ v2.8.0: cap TOTAL gambar (Groq llama-4 max 5/request — dulu bisa 4 soal + 5 opsi = 9
+        //    → API 400 → soal GAGAL TOTAL). Prioritas: gambar soal min 2, opsi dipotong dr huruf akhir.
+        //    KB budget total → per-gambar di-scale, payload gak bengkak.
+        const qList = (content.images || []).slice(0, 3);
+        const oList = (content.optionImageSrcs || []).slice(0, 4);
+        let total = qList.length + oList.length;
+        while (total > CONFIG.MAX_TOTAL_ATTS && qList.length > 2) { qList.pop(); total--; }
+        while (total > CONFIG.MAX_TOTAL_ATTS && oList.length > 0) { const drop = oList.pop(); log('🖼️ gambar opsi ' + (drop.letter || '?').toUpperCase() + ' dipotong (limit ' + CONFIG.MAX_TOTAL_ATTS + ')'); total--; }
+        const kbPer = Math.max(450, Math.min(CONFIG.MAX_IMAGE_KB, Math.floor(CONFIG.ATTS_KB_BUDGET / Math.max(1, total))));
+        const qImgs = await imagesToBase64List(qList, kbPer);
+        qImgs.forEach((d, i) => atts.push({ label: `Gambar soal #${i + 1}`, dataUrl: d }));
+        for (const oi of oList) {
+            if (!oi.src) continue;
+            const img = await loadImage(oi.src); if (!img) { log('🖼️ gagal load gambar opsi ' + oi.letter + ': ' + String(oi.src).slice(0, 90)); continue; }
+            const d = imgElementToBase64(img, kbPer); if (!d) continue;
+            atts.push({ label: `GAMBAR OPSI ${oi.letter.toUpperCase()}`, dataUrl: d });
+        }
+        if (qList.length || oList.length) log(`🖼️ gambar: ${qList.length} soal + ${oList.length} opsi → terkirim ${atts.length} (±${kbPer}KB/gambar)`);
+        return atts;
+    }
+    async function combineImagesToBase64(images) {
+        if (!images.length) return null;
+        try {
+            const loaded = []; for (const imgData of images) { const img = await loadImage(imgData.src); if (img) loaded.push(img); } if (!loaded.length) return null;
+            if (loaded.length === 1) return imgElementToBase64(loaded[0]);
+            const pad = 20, labelH = 24; const maxW = Math.max(...loaded.map(l => l.naturalWidth || l.width)); const totalH = loaded.reduce((s, l) => s + (l.naturalHeight || l.height) + pad, 0);
+            const canvas = document.createElement('canvas'); canvas.width = maxW; canvas.height = totalH + loaded.length * labelH; const ctx = canvas.getContext('2d'); ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+            let y = 0; loaded.forEach((l, i) => { ctx.fillStyle = '#000'; ctx.font = 'bold 14px Arial'; ctx.fillText(`Image ${i + 1}`, 8, y + 18); y += labelH; ctx.drawImage(l, 0, y); y += (l.naturalHeight || l.height) + pad; });
+            let rc = canvas; if (canvas.width > CONFIG.MAX_IMAGE_DIM || canvas.height > CONFIG.MAX_IMAGE_DIM) { const scale = CONFIG.MAX_IMAGE_DIM / Math.max(canvas.width, canvas.height); const nc = document.createElement('canvas'); nc.width = Math.floor(canvas.width * scale); nc.height = Math.floor(canvas.height * scale); const nctx = nc.getContext('2d'); nctx.fillStyle = '#ffffff'; nctx.fillRect(0, 0, nc.width, nc.height); nctx.drawImage(canvas, 0, 0, nc.width, nc.height); rc = nc; }
+            let q = CONFIG.IMAGE_QUALITY, dataUrl = rc.toDataURL('image/jpeg', q); while (dataUrl.length > CONFIG.MAX_IMAGE_KB * 1024 && q > 0.5) { q -= 0.1; dataUrl = rc.toDataURL('image/jpeg', q); } return dataUrl;
+        } catch (e) { log('❌ Combine error:', e); return null; }
+    }
+
+    /* =========================================================================
+       PROMPT / PARSE — v2.4.0 (akurasi):
+       - label opsi dibersihin dari penomoran bawaan ("a. Jakarta" → "Jakarta")
+         biar di prompt gak dobel huruf ("a. a. Jakarta" bikin AI salah pilih)
+       - output format STRICT: baris 1 = huruf/jawaban doang, gak boleh ngobrol
+       - parser: cari POLA jawaban (bukan asal baris pertama), buang markdown,
+         confidence dari kata "confidence" dulu baru angka
+       ========================================================================= */
+    function cleanOptText(s) { return String(s || '').replace(/^\s*([a-eA-E]\s*[\.\)\:\-]|[\(\[]?[a-eA-E][\)\.\]][\s]*)/, '').replace(/^\s*\d{1,2}\s*[\.\)\:]\s*/, '').trim(); }   // buang "a." / "(a)" / "1." di depan label
+    function bgImageOf(el) { try { const b = getComputedStyle(el).backgroundImage || ''; const m = b.match(/url\(["']?([^"')]+)["']?\)/); return m ? m[1] : ''; } catch (e) { return ''; } }   // 🖼️ v2.8.0: opsi bergambar via CSS background (gaya Quizizz) — dulu bocor total
+    function buildPrompt(content) {
+        const t = content.typeInfo; const hasImg = content.images.length > 0;
+        let p = `You are an expert exam solver. Answer ACCURATELY based on your knowledge. If truly uncertain, still pick the MOST LIKELY option.\n\n`;
+        if (hasImg) p += `⚠️ ${content.images.length} image(s) attached. READ THE IMAGES CAREFULLY first.\n\n`;
+        p += `=== QUESTION TEXT ===\n${content.text || '(no text — see image)'}\n`;
+        p += `\n=== TIPS ===\n- Read ALL options first, eliminate the obviously wrong ones.\n- If the question contains "NOT", "kecuali", "except", "yang BUKAN", "salah" → choose the option that does NOT fit.\n- Beware of options that are true statements but do NOT answer the question.\n- Multiple choice: your answer letter MUST correspond to exactly ONE listed option. Re-check the mapping before answering.\n- Images are sent SEPARATELY at high resolution, each labeled: "Gambar soal #N" = question image, "GAMBAR OPSI X" = option image. Look at EVERY image completely before answering.
+- Read ALL text, numbers, axis labels, units, legends, map keys, and table cells in every image — zoom mentally into small labels and handwriting.
+- GRAPHS: identify the axes, their scale/units, and the plotted values. MAPS: read place labels, symbols, and the legend. TABLES: read row AND column headers before matching cells. DIAGRAMS/GEOMETRY: note side lengths, angles, and markings.
+- If an image is attached, base your answer on what is VISIBLE in the image, combined with the question text.
+- OPTIONS MAY BE IMAGES: option images are attached labeled "GAMBAR OPSI A", "GAMBAR OPSI B", ... IN ORDER. Compare them visually and answer with the LETTER of the correct one.`;
+        const strictTail = `\n\n=== OUTPUT FORMAT (STRICT) ===\nLine 1: ONLY the answer (letter or exact choice text) — NOTHING else on this line\nLine 2: confidence as a number 0-100\nLine 3: one short reason\nRules: NO greeting, NO explanation before line 1, NO markdown (**, *, backticks), NO "Answer:" prefix. Start line 1 directly with the answer.\n`;
+        if (t.type === 'radio' || t.type === 'div') {
+            p += `\n=== TYPE: SINGLE CHOICE — pick exactly ONE ===\nOPTIONS:\n`;
+            t.options.forEach(o => p += `${o.letter}. ${o.text || (o.imageSrc ? "[GAMBAR - lihat gambar terlampir]" : "")}\n`);
+            p += `\nExample output for option b:\nb\n90\nBecause option b matches the fact.`;
+            p += strictTail;
+        } else if (t.type === 'checkbox') {
+            p += `\n=== TYPE: MULTIPLE ANSWERS — pick ALL correct ===\nOPTIONS:\n`;
+            // (cabang multi-rendered-as-radio ditangani di bawah)
+            t.options.forEach(o => p += `${o.letter}. ${o.text || (o.imageSrc ? "[GAMBAR - lihat gambar terlampir]" : "")}\n`);
+            p += `\nExample output for options b and d:\nb, d\n85\nBecause b and d are correct.`;
+            p += strictTail;
+        } else if (t.type === 'radio' && t.multi) {
+            // 🐛 v2.7.5: multi-jawaban yang di-render radio — tetap minta SEMUA huruf
+            p += `\n=== TYPE: MULTIPLE ANSWERS (rendered as radio buttons, but MULTIPLE answers are correct) — output ALL correct letters, comma separated ===\nOPTIONS:\n`;
+            t.options.forEach(o => p += `${o.letter}. ${o.text || (o.imageSrc ? "[GAMBAR - lihat gambar terlampir]" : "")}\n`);
+            p += `\nExample output for options a, b and c:\na, b, c\n85\nBecause a, b and c are all correct.`;
+            p += strictTail;
+        } else if (t.type === 'select') {
+            const opts = t.options.map(o => o.text);
+            p += `\n=== TYPE: DROPDOWN — pick exactly ONE ===\nChoices:\n`; opts.forEach((o, i) => p += `${String.fromCharCode(97 + i)}. ${o}\n`);
+            p += `\nLine 1 must be the EXACT choice text (copy it exactly, including quotes if any).` + strictTail;
+        } else if (t.type === 'text') {
+            p += `\n=== SHORT ANSWER ===\nLine 1 = the answer only (short, no sentence).` + strictTail;
+        } else if (t.type === 'textarea') {
+            p += `\n=== ESSAY ===\nLine 1 = the core answer (1-2 sentences). Line 2 = confidence. Line 3+ = supporting reason.` + strictTail;
+        } else {
+            p += `\n=== TYPE: UNKNOWN ===\nOPTIONS:\n` + t.options.map(o => `${o.letter}. ${o.text}\n`).join('') + `\nLine 1 = the best answer (letter or text).` + strictTail;
+        }
+        if (content.__verify) p += `\n\n=== VERIFICATION TASK ===\nAnother assistant answered: "${content.__verify}". Independently RE-CHECK the question. If that answer is correct, reply with the SAME answer. If it is wrong, reply with the CORRECTED answer. Be decisive.\n`;
+        return p;
+    }
+    function parseAIResponse(rawText) {
+        // buang blok reasoning <think> (gpt-oss/qwen) + markdown bold/italic/backtick
+        let t = String(rawText || '').replace(/<think>[\s\S]*?<\/think>/gi, '').replace(/\*\*/g, '').replace(/(^|[^*])\*([^*]+)\*/g, '$1$2').replace(/`/g, '').trim();
+        let answer = '', confidence = 50, reasoning = '';
+        const lines = t.split('\n').map(l => l.trim()).filter(l => l); if (!lines.length) return { error: 'empty' };
+        const ansPrefixRe = /^(?:final\s*answer|answer|jawaban|jawab|the answer is|pilihan|option|opsi)\s*[:\-]?\s*/i;
+        const optLineRe = /^([a-eA-E])\s*[\.\)\:\-]\s*\S+/;
+        // 1) baris yang eksplisit bilang "answer/jawaban: ..."
+        for (const l of lines.slice(0, 10)) { if (ansPrefixRe.test(l)) { answer = l.replace(ansPrefixRe, '').trim(); break; } }
+        // 2) baris pertama yang berpola opsi "b. teks" / "c) teks" (ABAIKAN baris pembuka obrolan)
+        if (!answer) { for (const l of lines.slice(0, 10)) { if (optLineRe.test(l)) { answer = l; break; } } }
+        // 3) baris pertama yang cuma huruf ("b")
+        if (!answer) { for (const l of lines.slice(0, 6)) { if (/^[a-eA-E]$/.test(l)) { answer = l; break; } } }
+        // 4) fallback: baris pertama apa adanya
+        if (!answer) answer = lines[0];
+        answer = answer.replace(ansPrefixRe, '').replace(/^(?:\*\*|__)?\s*([a-eA-E])\s*[\.\)\:\-]\s*/, '$1. ').replace(/^["'`]+|["'`]+$/g, '').trim();
+        // confidence: cari kata "confidence" dulu; kalau gak ada, angka 0-100 di baris ke-2/3 (hindari tahun/angka teks)
+        for (const l of lines.slice(0, 8)) { const mc = l.match(/confidence\s*[:\-]?\s*(\d{1,3})/i); if (mc) { confidence = Math.min(100, parseInt(mc[1])); break; } }
+        if (confidence === 50) { for (let i = 1; i < Math.min(lines.length, 4); i++) { const m = lines[i].match(/^(\d{1,3})\s*%?$/); if (m && parseInt(m[1]) <= 100) { confidence = parseInt(m[1]); break; } } }
+        reasoning = lines.slice(2).join(' ').substring(0, 200); if (answer.length > 2000) answer = answer.substring(0, 2000);
+        return { answer, confidence, reasoning };
+    }
+
+    /* =========================================================================
+       BACKEND 1: GEMINI CLOUD (key)
+       — Auto-detect HANYA model teks (bukan TTS/imagen/veo/embedding).
+       — Kalau satu model gagal/404/balikan kosong → lanjut kandidat berikutnya.
+       — Model yang terbukti jalan di-cache (geminiModelCache).
+       ========================================================================= */
+    function scoreGeminiModel(name, hasImg) {
+        // 🎛️ v2.6.1: MODE-AWARE — urutan kandidat tergantung AI_MODE:
+        //   quality: Flash dulu (pinter) → Gemma 3 27B (pinter+vision, 14.4k/hari) → lite
+        //   gemma:   Gemma 3 27B duluan (pinter, kuota 14.4k/hari, ±7k soal/hari)
+        //   fast:    Flash-Lite duluan (gak pinter tapi ngebut, kuota 500/hari)
+        let s = 0;
+        const v = name.match(/gemini-(\d+)(?:[.-](\d+))?/);
+        if (v) s += parseFloat(`${v[1]}.${v[2] || 0}`) * 10;
+        const isFlash = /flash/.test(name) && !/lite/.test(name);
+        const isLite = /flash-lite/.test(name);
+        const isGemma27 = /gemma/.test(name) && /27b/i.test(name);
+        const isGemmaSmall = /gemma/.test(name) && !isGemma27;
+        const mode = CONFIG.AI_MODE || 'quality';
+        if (mode === 'gemma') { if (isGemma27) s += 70; if (isFlash) s += 25; if (isLite) s += 10; }
+        else if (mode === 'fast') { if (isLite) s += 60; if (isGemma27) s += 30; if (isFlash) s += 25; }
+        else { if (isFlash) s += 60; if (isLite) s += 25; if (isGemma27) s -= 10; }   // quality/default (v2.6.3): flash → lite → gemma (gemma dipinggirkan, kadang gak tersedia di semua akun)
+        if (isGemmaSmall) s -= 20;                              // gemma kecil (12b/4b/1b) → kurang pinter
+        if (hasImg || mode !== 'fast') {                        // 👁️ vision: flash & gemma27 multimodal
+            if (isFlash) s += 60;
+            if (isGemma27) s += 55;
+            if (isLite) s -= 30;                                // lite kadang gak support image
+        }
+        if (/(pro|ultra)/.test(name)) s -= 1000;                // kuota gratis 0 → skip total
+        if (/(preview|exp|thinking)/.test(name)) s -= 15;       // eksperimental → discount dikit
+        if (MODEL_ALIASES.includes(name)) s += 30;
+        return s;
+    }
+    async function getGeminiModelCandidates(hasImages) {
+        if (geminiModelCache) return [geminiModelCache];   // ✅ sudah ketemu yang jalan
+        const { keys } = liveGeminiKeys();
+        if (!keys.length) return [];
+        // pakai key yang masih hidup buat fetch katalog
+        const k0 = (liveGeminiKeys().live[0] || { k: keys[0] }).k;
+        let fromApi = [];
+        try {
+            const res = await smartFetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(k0)}`);
+            if (res.ok) {
+                const json = await res.json();
+                fromApi = (json.models || [])
+                    .filter(m => (m.supportedGenerationMethods || []).includes('generateContent'))
+                    .map(m => (m.name || '').replace(/^models\//, ''))
+                    .filter(n => n && !NON_TEXT_MODEL_RE.test(n));   // 👈 buang TTS/imagen/veo/embedding/audio dll.
+            }
+        } catch (e) { log('⚠️ Gagal fetch daftar model:', e); }
+        const seen = new Set(); const out = [];
+        fromApi.sort((a, b) => scoreGeminiModel(b, hasImages) - scoreGeminiModel(a, hasImages)).forEach(n => { if (!seen.has(n)) { seen.add(n); out.push(n); } });
+        for (const m of CONFIG.GEMINI_MODELS_FALLBACK) { if (!seen.has(m)) { seen.add(m); out.push(m); } }
+        log('🤖 Kandidat model (urut prioritas):', out.slice(0, 6).join(', '), out.length > 6 ? `+${out.length - 6} lagi` : '');
+        return out;
+    }
+    async function askAIGemini(content) {
+        const { keys, live } = liveGeminiKeys();
+        if (!keys.length) return { error: 'GEMINI_API_KEY kosong' };
+        if (!live.length) return { error: 'Semua key Gemini exhausted/dead hari ini — lanjut provider lain' };
+        if (state.aiCallCount >= CONFIG.MAX_AI_CALLS) return { error: 'Batas AI call' };
+        const prompt = buildPrompt(content);
+        const hasImages = content.images.length > 0;
+        const atts = (hasImages || (content.optionImageSrcs && content.optionImageSrcs.length)) ? await buildImageAttachments(content) : [];
+        log('🖼️ Gemini terima', atts.length, 'gambar (soal + opsi) high-res');
+        const candidates = await getGeminiModelCandidates(hasImages);   // 👁️ urutan menyesuaikan: gambar → flash penuh duluan
+
+        // rotasi round-robin: mulai dari key berikutnya yang terakhir dipakai
+        const start = geminiKeyIdx % live.length;
+        const ordered = live.slice(start).concat(live.slice(0, start));
+
+        let lastErr = 'unknown';
+        for (const { k, i } of ordered) {
+            const models = (geminiModelCache ? [geminiModelCache] : candidates.slice(0, CONFIG.GEMINI_MAX_ATTEMPTS));
+            for (const model of models) {
+                if (state.aiCallCount >= CONFIG.MAX_AI_CALLS) break;
+                const parts = [{ text: prompt }];
+                atts.forEach(a => { parts.push({ text: a.label + ':' }); const m = a.dataUrl.match(/^data:(.+?);base64,(.+)$/); if (m) parts.push({ inlineData: { mimeType: m[1], data: m[2] } }); });
+                state.aiCallCount++;
+                try {
+                    log(`🤖 [Gemini] key#${i + 1} ${maskKey(k)} → ${model}${hasImages ? ' 👁️' : ''} [${state.aiCallCount}/${CONFIG.MAX_AI_CALLS}]`);
+                    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(k)}`;
+                    const res = await smartFetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ contents: [{ parts }], generationConfig: { temperature: 0.1, maxOutputTokens: 2048 } }) });
+                    if (res.status === 429) {   // kuota key ini habis → tandai & ROTASI ke key berikutnya
+                        keyState.exhausted[i] = true; saveKeyState();
+                        lastErr = `key#${i + 1} kuota habis (429) — ${Object.keys(keyState.exhausted).length} key exhausted hari ini`;
+                        log('⚠️ Gemini', lastErr);
+                        break;   // keluar loop model → lanjut key berikutnya
+                    }
+                    if (res.status === 401 || res.status === 403) {   // key invalid → DEAD
+                        keyState.dead[i] = true; saveKeyState();
+                        lastErr = `key#${i + 1} invalid (${res.status}) — dilewati`;
+                        log('⚠️ Gemini', lastErr);
+                        break;
+                    }
+                    if (!res.ok) {
+                        const tb = await res.text();
+                        if (res.status === 404 && geminiModelCache === model) geminiModelCache = null;   // model pensiun → reset cache
+                        lastErr = `${model}: HTTP ${res.status} ${tb.substring(0, 90)}`;
+                        log('❌', lastErr);
+                        continue;
+                    }
+                    const json = await res.json();
+                    const cand = json?.candidates?.[0];
+                    const text = (cand?.content?.parts || []).filter(p => p.text && !p.thought).map(p => p.text).join('');
+                    if (!text.trim()) {
+                        const why = json?.promptFeedback?.blockReason || cand?.finishReason || 'empty';
+                        lastErr = `${model}: balikan kosong (${why})`;
+                        log('⚠️', lastErr);
+                        continue;
+                    }
+                    geminiModelCache = model; geminiKeyIdx = i + 1;   // ✅ key berikutnya mulai dari sini (beban merata)
+                    log('✅ Model aktif:', model, '| key#' + (i + 1));
+                    const parsed = parseAIResponse(text); if (parsed.error) return parsed;
+                    return { ...parsed, model: 'gemini:' + model };
+                } catch (e) { lastErr = `${model}: ${String(e).slice(0, 80)}`; log('❌', lastErr); }
+            }
+        }
+        return { error: 'Gemini gagal — ' + lastErr };
+    }
+
+    /* =========================================================================
+       BACKEND 2: OPENROUTER (key GRATIS) — model :free, auto dari katalog
+       Ambil key gratis: https://openrouter.ai/keys (tanpa kartu kredit)
+       Limit: 20 req/menit, 50 req/hari (naik 1000/hari kalo pernah top-up $10 sekali)
+       ========================================================================= */
+    let openRouterModelsCache = null;
+    async function getOpenRouterFreeModels() {
+        if (openRouterModelsCache) return openRouterModelsCache;
+        try {
+            const res = await smartFetch('https://openrouter.ai/api/v1/models');
+            if (res.ok) {
+                const json = await res.json();
+                const free = (json.data || []).map(m => m.id).filter(id => id && id.endsWith(':free'));
+                const prefer = CONFIG.OPENROUTER_FREE_MODELS.filter(m => free.includes(m));
+                const rest = free.filter(m => !prefer.includes(m)).sort();
+                openRouterModelsCache = [...prefer, ...rest];
+                log('🟣 OpenRouter model :free tersedia:', openRouterModelsCache.length);
+                return openRouterModelsCache;
+            }
+        } catch (e) { log('⚠️ Gagal fetch katalog OpenRouter:', e); }
+        openRouterModelsCache = CONFIG.OPENROUTER_FREE_MODELS.slice();
+        return openRouterModelsCache;
+    }
+    async function askAIOpenRouter(content) {
+        if (!CONFIG.OPENROUTER_API_KEY) return { error: 'OPENROUTER_API_KEY kosong' };
+        if (state.aiCallCount >= CONFIG.MAX_AI_CALLS) return { error: 'Batas AI call' };
+        const prompt = buildPrompt(content);
+        const models = (await getOpenRouterFreeModels()).slice(0, CONFIG.GEMINI_MAX_ATTEMPTS);
+        if (!models.length) return { error: 'gagal tentukan model OpenRouter' };
+        let lastErr = 'unknown';
+        for (const model of models) {
+            state.aiCallCount++;
+            try {
+                log(`🟣 [OpenRouter] coba ${model} [${state.aiCallCount}/${CONFIG.MAX_AI_CALLS}]`);
+                const res = await smartFetch('https://openrouter.ai/api/v1/chat/completions', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + CONFIG.OPENROUTER_API_KEY },
+                    body: JSON.stringify({ model, messages: [{ role: 'user', content: prompt }], temperature: 0.2, max_tokens: 1024 })
+                });
+                if (!res.ok) { lastErr = `${model}: HTTP ${res.status}`; log('❌', lastErr); continue; }
+                const json = await res.json();
+                const text = json?.choices?.[0]?.message?.content || '';
+                if (!text.trim()) { lastErr = `${model}: balikan kosong`; log('⚠️', lastErr); continue; }
+                openRouterModelsCache = [model];   // ✅ cache model yang jalan
+                const parsed = parseAIResponse(text); if (parsed.error) return parsed;
+                return { ...parsed, model: 'openrouter:' + model };
+            } catch (e) { lastErr = `${model}: ${String(e).slice(0, 80)}`; log('❌', lastErr); }
+        }
+        return { error: 'Semua model :free gagal — ' + lastErr };
+    }
+
+    /* =========================================================================
+       BACKEND UNIVERSAL: OpenAI-compatible (Groq / Cerebras / GitHub Models)
+       Ketiganya key GRATIS tanpa kartu kredit — tinggal isi CONFIG di atas.
+       Daftar model AUTO-DETECT dari katalog provider (model lama sering dipensiunkan
+       → 404 kalau di-hardcode; katalog selalu update).
+       ========================================================================= */
+    const providerModelCaches = {};   // per-provider cache daftar/model aktif
+    const NON_CHAT_MODEL_RE = /whisper|tts|guard|embed|safety|moderation|speech|distil|prompt-/i;
+    function scoreChatModel(name) {
+        // prefer model gede/baru: 70b/120b/llama-4 dulu, 8b kecil di belakang
+        let s = 0;
+        const p = name.match(/-(\d+)(?:\.(\d+))?b/);
+        if (p) s += parseFloat(`${p[1]}.${p[2] || 0}`);
+        if (/llama-4|maverick|scout/.test(name)) s += 20;
+        if (/gpt-oss-120b|qwen|k2|deepseek/.test(name)) s += 10;
+        if (/versatile|instruct|latest/.test(name)) s += 5;
+        return s;
+    }
+    async function getProviderModels(name, catalogUrl, apiKey, fallbackModels) {
+        if (providerModelCaches[name]) return providerModelCaches[name];
+        let list = [];
+        try {
+            const res = await smartFetch(catalogUrl, { headers: { 'Authorization': 'Bearer ' + apiKey, 'Accept': 'application/json' } });
+            if (res.ok) {
+                const json = await res.json();
+                const arr = Array.isArray(json) ? json : (json.data || json.models || []);
+                list = arr.map(m => m.id || m.name).filter(n => n && !NON_CHAT_MODEL_RE.test(n))
+                          .sort((a, b) => scoreChatModel(b) - scoreChatModel(a));
+            } else log(`⚠️ ${name} katalog: HTTP ${res.status} — pakai daftar bawaan`);
+        } catch (e) { log(`⚠️ ${name} katalog gagal:`, e); }
+        const seen = new Set(); const out = [];
+        [...list, ...fallbackModels].forEach(n => { if (!seen.has(n)) { seen.add(n); out.push(n); } });
+        if (!out.length) return [];
+        log(`🔹 ${name} kandidat model:`, out.slice(0, 5).join(', '), out.length > 5 ? `+${out.length - 5} lagi` : '');
+        return (providerModelCaches[name] = out);
+    }
+    async function askOpenAICompat(name, endpoint, catalogUrl, fallbackModels, apiKey, content) {
+        if (keyState.dead[name]) return { error: name + ' dimatikan hari ini (gagal berulang)' };
+        if (!apiKey) return { error: name + ': key kosong' };
+        if (state.aiCallCount >= CONFIG.MAX_AI_CALLS) return { error: 'Batas AI call' };
+        const prompt = buildPrompt(content);
+        const hasImg = content.images.length > 0;
+        const atts = (hasImg || (content.optionImageSrcs && content.optionImageSrcs.length)) ? await buildImageAttachments(content) : [];
+        if (atts.length) log(`👁️ [${name}] attach ${atts.length} gambar (soal + opsi) high-res`);
+        const visionRe = /llama-4|scout|maverick|vision|pixtral|molmo|qvq|gemma-3/i;
+        let models = await getProviderModels(name, catalogUrl, apiKey, hasImg ? CONFIG.GROQ_VISION_MODELS : fallbackModels);
+        if (hasImg) {   // 👁️ kalo ada gambar: HANYA model vision yang dipake (gpt-oss = text-only, pasti gagal)
+            const vis = models.filter(n => visionRe.test(n));
+            if (vis.length) models = vis;
+        }
+        models = models.filter(n => !/gpt-oss/i.test(n));   // 🚫 v2.6.5: gpt-oss DILARANG muncul di Groq (permintaan user) — walau katalog ikut ngerelin
+        if (!models.length) return { error: name + (hasImg ? ': gak ada model vision' : ': gagal tentukan model') };
+        let lastErr = 'unknown';
+        for (const model of models.slice(0, CONFIG.GEMINI_MAX_ATTEMPTS)) {
+            state.aiCallCount++;
+            try {
+                log(`🔹 [${name}] coba ${model}${hasImg ? ' 👁️' : ''} [${state.aiCallCount}/${CONFIG.MAX_AI_CALLS}]`);
+                // OpenAI-compatible vision: content = array [{text}, {image_url}]
+                const imgParts = atts.length ? [{ type: 'text', text: prompt }, ...atts.flatMap(a => [{ type: 'text', text: a.label + ':' }, { type: 'image_url', image_url: { url: a.dataUrl } }])] : null;   // 🖼️ v2.7.2: gambar soal + GAMBAR OPSI berlabel huruf
+                const body = (imgParts && visionRe.test(model)) ? {
+                    model,
+                    messages: [{ role: 'user', content: imgParts }],
+                    temperature: 0.1, max_tokens: 4096
+                } : { model, messages: [{ role: 'user', content: prompt }], temperature: 0.1, max_tokens: 4096 };
+                // 🧠 v2.6.6 ANTI-NGAWUR: Llama 4 mikir DALAM (high) + self-check + sangat deterministik
+                if (/llama-4/i.test(model)) {
+                    body.reasoning_effort = 'high';                                  // nalar bertahap sebelum jawab — akurasi > kecepatan
+                    body.temperature = 0.05;                                         // makin deterministik
+                    body.messages[0].content = body.messages[0].content + '\n\nBefore responding, silently VERIFY your answer against the question once more: does it directly answer what is asked? Then output in the required format.';
+                } else if (!hasImg && /gpt-oss/.test(model)) body.reasoning_effort = 'medium';   // (gpt-oss udah difilter, ini sisa pengaman)
+                const res = await smartFetch(endpoint, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + apiKey },
+                    body: JSON.stringify(body)
+                });
+                if (res.status === 429) { lastErr = `${model}: rate limit (429)`; log('⚠️', lastErr); continue; }
+                if (!res.ok) { lastErr = `${model}: HTTP ${res.status}${res.status === 404 ? ' (model ketua — lewati)' : ''}`; log('❌', lastErr); continue; }
+                const json = await res.json();
+                const text = json?.choices?.[0]?.message?.content || '';
+                if (!text.trim()) { lastErr = `${model}: kosong`; log('⚠️', lastErr); continue; }
+                providerModelCaches[name] = [model];   // ✅ model terbukti jawab — pakai terus
+                const parsed = parseAIResponse(text); if (parsed.error) return parsed;
+                noteProvOk(name);
+                log(`✅ ${name} jawab via ${model} (confidence ${parsed.confidence}%)`);
+                return { ...parsed, model: name.toLowerCase() + ':' + model };
+            } catch (e) { lastErr = `${model}: ${String(e).slice(0, 80)}`; log('❌', lastErr); }
+        }
+        noteProvFail(name);   // gagal total → hitung; 2x berturut-turut = auto-mati
+        return { error: `${name} gagal — ${lastErr}` };
+    }
+    async function askAIGroq(content) {
+        return askOpenAICompat('Groq', 'https://api.groq.com/openai/v1/chat/completions', 'https://api.groq.com/openai/v1/models', CONFIG.GROQ_MODELS, CONFIG.GROQ_API_KEY, content);
+    }
+    async function askAICerebras(content) {
+        return askOpenAICompat('Cerebras', 'https://api.cerebras.ai/v1/chat/completions', 'https://api.cerebras.ai/v1/models', CONFIG.CEREBRAS_MODELS, CONFIG.CEREBRAS_API_KEY, content);
+    }
+    async function askAIGithub(content) {
+        return askOpenAICompat('GitHub', 'https://models.github.ai/inference/chat/completions', 'https://models.github.ai/catalog/models', CONFIG.GITHUB_MODELS, CONFIG.GITHUB_TOKEN, content);
+    }
+
+    /* =========================================================================
+       BACKEND 3: POLLINATIONS (pernah gratis, sekarang 402 paywall) — auto-skip
+       ========================================================================= */
+    async function askAIPollinations(content) {
+        if (keyState.dead['Pollinations']) return { error: 'Pollinations dimatikan (paywall)' };
+        const prompt = buildPrompt(content);
+        const noImgNote = content.images.length > 0 ? '\n\n(Catatan: ada gambar di soal asli, tapi backend ini text-only — jawab dari teks yang ada.)' : '';
+        let lastErr = 'unknown';
+        for (const model of CONFIG.POLLI_MODELS) {
+            try {
+                log(`🟢 [Pollinations] coba ${model} (tanpa key)`);
+                const res = await smartFetch('https://text.pollinations.ai/openai', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ model, messages: [{ role: 'user', content: prompt + noImgNote }], temperature: 0.2, private: true })
+                });
+                if (res.status === 402 || res.status === 403) {
+                    keyState.dead['Pollinations'] = true; saveKeyState();   // 👈 paywall — matikan buat sisa hari ini
+                    log(`🚫 Pollinations kena paywall (HTTP ${res.status}) — dimatikan buat hari ini`);
+                    return { error: `Pollinations paywall (HTTP ${res.status})` };
+                }
+                if (res.status === 429) { lastErr = `${model}: rate limit (tunggu ~30-60 dtk)`; log('⚠️ Pollinations', lastErr); continue; }
+                if (!res.ok) { lastErr = `${model}: HTTP ${res.status}`; log('⚠️ Pollinations', lastErr); continue; }
+                const json = await res.json();
+                const text = json?.choices?.[0]?.message?.content || '';
+                if (!text.trim()) { lastErr = `${model}: kosong`; log('⚠️ Pollinations', lastErr); continue; }
+                const parsed = parseAIResponse(text); if (parsed.error) return parsed;
+                return { ...parsed, model: 'pollinations:' + model };
+            } catch (e) { lastErr = `${model}: ${String(e).slice(0, 80)}`; log('⚠️ Pollinations', lastErr); }
+        }
+        return { error: 'Pollinations gagal — ' + lastErr };
+    }
+
+    /* =========================================================================
+       BACKEND 4: AI LOKAL CHROME (fallback gratis, tanpa key)
+       ========================================================================= */
+    function getLocalAIFactory() { if (!window.ai) return null; if (window.ai.languageModel) return window.ai.languageModel; if (window.ai.assistant) return window.ai.assistant; return null; }
+    function localAIReady() { return !!getLocalAIFactory(); }
+    async function askAILocal(content) {
+        const factory = getLocalAIFactory(); if (!factory) return { error: 'window.ai tidak ada' };
+        try {
+            if (typeof factory.availability === 'function') { const avail = await factory.availability(); if (avail === 'unavailable') return { error: 'AI lokal unavailable' }; }
+            if (!state.localSession) { try { state.localSession = await factory.create({ temperature: 0.2, topK: 1 }); } catch (e) { state.localSession = await factory.create(); } }
+            const prompt = buildPrompt(content); const hasImages = content.images.length > 0; let text = '';
+            if (hasImages && factory.supportsImageInput === true) { const img = await combineImagesToBase64(content.images); try { text = await state.localSession.prompt([{ type: 'text', value: prompt }, { type: 'image', value: img }]); } catch (e) { text = await state.localSession.prompt(prompt); } }
+            else { if (hasImages) log('⚠️ AI lokal gak support gambar — teks saja'); text = await state.localSession.prompt(prompt); }
+            if (!text || !String(text).trim()) return { error: 'empty' };
+            const parsed = parseAIResponse(text); if (parsed.error) return parsed;
+            return { ...parsed, model: 'local:gemma' };
+        } catch (e) { return { error: 'local AI: ' + (e?.message || e) }; }
+    }
+
+    /* Dispatcher — MODE UTAMA 'groq':
+       Groq (gpt-oss-120b, 1.000 req/hari) → kalau gagal/kuota abis → Gemini (rotasi key) → AI lokal.
+       Provider lain tetep ada di mode 'auto'. Yang kedeteksi mati (dead) di-skip otomatis. */
+    async function askAI(content) {
+        const hasImg = content.images.length > 0;
+        const mk = (label, fn, needKey) => async () => {
+            if (keyState.dead[label]) { log('⛔ ' + label + ' dimatikan hari ini (gagal berulang) — msb.resetQuota() buat reset'); return null; }
+            if (needKey && !needKey()) { log('🔑 ' + label + ': key KOSONG — klik ikon extension, isi key di popup, lalu refresh halaman'); return null; }
+            const r = await fn(content);
+            if (r && !r.error) return r;
+            log('⚠️', label + ':', r?.error); return null;
+        };
+        const tryGemini = mk('Gemini', askAIGemini, () => geminiKeys().length > 0);
+        const tryGroq = mk('Groq', askAIGroq, () => CONFIG.GROQ_API_KEY);
+        const tryCerebras = mk('Cerebras', askAICerebras, () => CONFIG.CEREBRAS_API_KEY);
+        const tryGithub = mk('GitHub', askAIGithub, () => CONFIG.GITHUB_TOKEN);
+        const tryOpenRouter = mk('OpenRouter', askAIOpenRouter, () => CONFIG.OPENROUTER_API_KEY);
+        const tryPolli = async () => {
+            if (keyState.dead['Pollinations']) return null;
+            const p = await askAIPollinations(content);
+            if (p && !p.error) return p;
+            log('⚠️ Pollinations:', p?.error); return null;
+        };
+        const tryLocal = async () => {
+            if (!localAIReady()) return null;
+            const l = await askAILocal(content);
+            if (l && !l.error) return l;
+            log('⚠️ Local:', l?.error); return null;
+        };
+
+        /* 🔍 VERIFICATION PASS — jawaban confidence < VERIFY_BELOW ditanya ulang
+           secara independen; kalau hasil verifikasi beda → pakai hasil verifikasi. */
+        const maybeVerify = async (c, r) => {
+            if (!r || !r.answer || (r.confidence || 50) >= CONFIG.VERIFY_BELOW) return r;
+            if (state.aiCallCount >= CONFIG.MAX_AI_CALLS) return r;
+            const vc = { ...c, __verify: r.answer };
+            log(`🔍 Verifikasi (confidence ${r.confidence} < ${CONFIG.VERIFY_BELOW}): cek ulang jawaban "${r.answer}"`);
+            // 🔀 VERIFIKASI SILANG (v2.7.0): pakai keluarga model BERBEDA dari yang menjawab
+            const fromGroq = r.model && /llama|groq|qwen|compound/i.test(r.model);
+            const v = fromGroq ? (await tryGemini(vc) || await tryGroq(vc) || await tryCerebras(vc) || await tryGithub(vc))
+                               : (await tryGroq(vc) || await tryGemini(vc) || await tryCerebras(vc) || await tryGithub(vc));
+            if (v && v.answer && norm(String(v.answer)) !== norm(String(r.answer))) {
+                log(`⚠️ Verifikasi BEDA: "${r.answer}" → "${v.answer}" (dipakai hasil verifikasi)`);
+                return { ...r, answer: v.answer, confidence: Math.max(r.confidence || 50, v.confidence || 75), verified: true };
+            }
+            if (v && v.answer) { log(`✅ Verifikasi cocok: "${r.answer}"`); r.confidence = Math.max(r.confidence || 50, v.confidence || 80); }
+            return r;
+        };
+
+        if (CONFIG.AI_BACKEND === 'groq') {
+            // ⭐ MODE GROQ UTAMA — fallback cepat: Gemini → lokal (tanpa provider yang pernah macet)
+            const mode = CONFIG.AI_MODE || 'groq';
+            log('🎛️ Route [' + mode + ']: ' + (hasImg ? '👁️ GAMBAR → Gemini Flash (vision terbaik) dulu → Groq Llama-4 Scout' : mode === 'gemma' ? 'Gemma 3 27B (pinter, 14.4k/hari) dulu' : mode === 'fast' ? 'Flash-Lite (ngebut) dulu' : 'Groq Llama-4 Scout dulu (vision ✓) → Flash → lite') + ' → fallback otomatis + verifikasi silang');
+            // 👁️ v2.7.0: gambar → Gemini dulu (vision terbaik); teks → tetap Groq dulu
+            let r = hasImg ? (await tryGemini() || await tryGroq()) : ((mode === 'groq') ? (await tryGroq() || await tryGemini()) : (await tryGemini() || await tryGroq()));
+            if (!r) r = await tryLocal();
+            r = await maybeVerify(content, r);
+            return r || { error: 'Groq & fallback gagal — cek msb.status()' };
+        }
+        if (CONFIG.AI_BACKEND === 'cerebras') return await askAICerebras(content);
+        if (CONFIG.AI_BACKEND === 'github') return await askAIGithub(content);
+        if (CONFIG.AI_BACKEND === 'pollinations') return await askAIPollinations(content);
+        if (CONFIG.AI_BACKEND === 'openrouter') return await askAIOpenRouter(content);
+        if (CONFIG.AI_BACKEND === 'local') { const l = await askAILocal(content); if (l && !l.error) return l; return l; }
+
+        const { live } = liveGeminiKeys();
+        log(hasImg ? `🖼️ Ada gambar → route: Gemini (vision, ${live.length} key hidup) → Groq → lokal`
+                   : `📝 Teks → route: Gemini (${live.length} key hidup) → Groq → Cerebras → GitHub → Polli → lokal`);
+        let r = null;
+        if (CONFIG.AI_BACKEND === 'gemini') {
+            // paksa Gemini dulu untuk SEMUA soal
+            r = await tryGemini() || await tryGroq() || await tryCerebras() || await tryGithub() || await tryOpenRouter() || await tryPolli() || await tryLocal();
+        } else if (hasImg) {
+            r = await tryGemini() || await tryGroq() || await tryCerebras() || await tryGithub() || await tryOpenRouter() || await tryPolli() || await tryLocal();
+        } else {
+            r = await tryGemini() || await tryGroq() || await tryCerebras() || await tryGithub() || await tryOpenRouter() || await tryPolli() || await tryLocal();
+        }
+        r = await maybeVerify(content, r);
+        return r || { error: 'Semua backend gagal' };
+    }
+
+    /* =========================================================================
+       APPLY ANSWER
+       ========================================================================= */
+    function clickOption(o) {
+        // 🩹 v2.5.3: KLIK SEKALI doang + elemen harus masih nempel (isConnected).
+        //    Dulu: click() + dispatch MouseEvent LAGI (klik dobel!) + set aria-* manual
+        //    → React Quizizz/Wayground kacau → "Oops! Something went wrong #pg-".
+        try {
+            if (!o) return;
+            if (o.input) { if (!o.input.checked && o.input.isConnected) o.input.click(); if (o.input.isConnected) { o.input.checked = true; o.input.dispatchEvent(new Event('change', { bubbles: true })); } }
+            else if (o.el && o.el.isConnected) o.el.click();   // klik native doang — JANGAN dispatch dobel
+        } catch (e) { log('❌ clickOption:', e); }
+    }
+    function setNativeSelect(sel, targetText) {
+        const cleanTarget = targetText.toLowerCase().trim().replace(/["'`\.]+$/g, ''); let bestOpt = null, bestScore = 0;
+        Array.from(sel.options).forEach(opt => { const optText = opt.textContent.toLowerCase().trim(); if (isPlaceholderOption(optText)) return; let sc = 0; if (optText === cleanTarget) sc = 100; else if (optText.includes(cleanTarget) || cleanTarget.includes(optText)) sc = Math.min(optText.length, cleanTarget.length) / Math.max(optText.length, cleanTarget.length) * 100; if (sc > bestScore) { bestScore = sc; bestOpt = opt; } });
+        if (bestOpt && bestScore >= 70) { sel.value = bestOpt.value; sel.dispatchEvent(new Event('change', { bubbles: true })); sel.dispatchEvent(new Event('input', { bubbles: true })); sel.dispatchEvent(new Event('blur', { bubbles: true })); return true; } return false;
+    }
+    function applyAnswer(root, answer, typeInfo) {
+        if (!answer) return false; const clean = String(answer).trim(); const opts = typeInfo.options || [];
+        try {
+            if (typeInfo.type === 'checkbox' || typeInfo.multi) {
+                let letters = ((clean.split('\n')[0] || '').match(/[a-eA-E](?=[.\)\,\s]|$)/g) || []).map(l => l.toLowerCase()); if (!letters.length) letters = (clean.match(/[a-eA-E](?=[.\)\,\s]|$)/g) || []).map(l => l.toLowerCase());   // 🩹 v2.7.6: huruf dari BARIS 1 (jawaban) doang — penjelasan ("Because a benar") gak nyemprot opsi lain; baris 1 kosong → baru seluruh teks
+                const targets = [...new Set(letters)]; const cleanText = clean.toLowerCase(); let clicked = 0;
+                opts.forEach(o => { const byLetter = targets.includes(o.letter.toLowerCase()); const ct = (o.text || '').toLowerCase(); const byText = ct && (cleanText.includes(ct) || ct.includes(cleanText.replace(/^[a-e][\.\)]\s*/i, ''))); if (byLetter || byText) { clickOption(o); clicked++; } });
+                return clicked > 0;
+            }
+            if (typeInfo.type === 'select') return setNativeSelect(typeInfo.selectEl, clean);
+            if (typeInfo.type === 'radio' || typeInfo.type === 'div' || typeInfo.type === 'unknown') {
+                // 🐛 v2.7.5: soal MULTI-JAWaban (multi=true) → klik SEMUA huruf yang disebut AI,
+                //    bukan cuma yang pertama! (kasus 14/20: benar = A+B+C tapi cuma 1 keklik)
+                const letterMatch = clean.match(/^([a-eA-E])([\.\)\:\s]|$)/); const targetLetter = letterMatch ? letterMatch[1].toLowerCase() : null; const cleanText = clean.toLowerCase().replace(/^[a-e][\.\)]\s*/i, '').trim();
+                if (typeInfo.multi) {
+                    let letters = ((clean.split('\n')[0] || '').match(/[a-eA-E](?=[.\)\,\s]|$)/g) || []).map(l => l.toLowerCase()); if (!letters.length) letters = (clean.match(/[a-eA-E](?=[.\)\,\s]|$)/g) || []).map(l => l.toLowerCase());   // 🩹 v2.7.6: baris 1 dulu (huruf jawaban) → penjelasan gak nyemprot
+                    const valid = new Set(opts.map(o => o.letter.toLowerCase()));
+                    const uniqLetters = [...new Set(letters)].filter(l => valid.has(l)).slice(0, opts.length);   // 🩹 v2.7.6: buang huruf gak ada di opsi + cap jumlah
+                    if (uniqLetters.length > 1) {
+                        // 🩹 v2.7.6: radio ASLI satu grup saling uncheck (klik ke-2 matiin ke-1,
+                        //    last-click wins) → lepas atribut name SEMENTARA pas klik semua,
+                        //    balikin habis itu → semua opsi tetap terpilih bersamaan.
+                        const stripped = [];
+                        opts.forEach(o => { if (o.input && o.input.tagName === 'INPUT' && o.input.name) { stripped.push([o.input, o.input.name]); o.input.removeAttribute('name'); } });
+                        let clicked = 0;
+                        opts.forEach(o => { if (uniqLetters.includes(o.letter.toLowerCase())) { clickOption(o); clicked++; } });
+                        stripped.forEach(pr => pr[0].setAttribute('name', pr[1]));
+                        if (clicked > 0) { log('✅ multi-jawaban: ' + clicked + ' opsi diklik (' + uniqLetters.join(', ') + ')'); return true; }
+                    }
+                }
+                let best = null, bestScore = 0; opts.forEach(o => { let sc = 0; const ct = (o.text || '').toLowerCase().trim(); if (ct === cleanText) sc = 100; else if (ct.includes(cleanText) || cleanText.includes(ct)) sc = Math.min(ct.length, cleanText.length) / Math.max(ct.length, cleanText.length) * 100; if (targetLetter && o.letter.toLowerCase() === targetLetter) sc = Math.max(sc, 95); if (sc > bestScore) { bestScore = sc; best = o; } });
+                if (best && bestScore >= CONFIG.MIN_APPLY_SCORE) { clickOption(best); return true; } return false;
+            }
+            if (typeInfo.type === 'text') { if (!typeInfo.inputEl) return false; typeInfo.inputEl.value = clean.replace(/^["'`]+|["'`]+$/g, '').trim(); typeInfo.inputEl.dispatchEvent(new Event('input', { bubbles: true })); typeInfo.inputEl.dispatchEvent(new Event('change', { bubbles: true })); return true; }
+            if (typeInfo.type === 'textarea') { if (!typeInfo.inputEl) return false; typeInfo.inputEl.value = clean; typeInfo.inputEl.dispatchEvent(new Event('input', { bubbles: true })); typeInfo.inputEl.dispatchEvent(new Event('change', { bubbles: true })); return true; }
+        } catch (e) { log('❌ Apply error:', e); }
+        return false;
+    }
+
+    /* =========================================================================
+       MARKS
+       ========================================================================= */
+    function addMark(root, type) { if (!CONFIG.SHOW_MARKS) { log('📍 mark (tidak ditampilkan):', type); return; } root.querySelectorAll('.msb-mark').forEach(m => m.remove()); const mark = document.createElement('span'); mark.className = `msb-mark ${type}`; mark.textContent = type === 'ok' ? '✓' : type === 'warn' ? '⚠' : type === 'img' ? '👁' : '✗'; const el = getQuestionTextEl(root); el.appendChild(mark); }
+    function clearMarksOnly() { document.querySelectorAll('.msb-mark').forEach(m => m.remove()); }
+
+    /* =========================================================================
+       UI / WIDGET
+       ========================================================================= */
+    function build() {
+        if (ballHidden()) return;   // 👈 mode hidden: JANGAN bangun bola di manapun (termasuk pas init/refresh)
+        const root = document.body || document.documentElement; if (!root) return; if (document.getElementById('msb-container')) return;
+        const container = document.createElement('div'); container.id = 'msb-container';
+        const btnAnswer = document.createElement('button'); btnAnswer.id = 'msb-btn-answer'; btnAnswer.className = 'msb-btn'; btnAnswer.title = 'Jawab semua soal (Groq)'; { const bd = document.createElement('span'); bd.id = 'msb-badge'; bd.className = 'hidden'; bd.textContent = '0'; btnAnswer.appendChild(bd); }   // 🛡️ Trusted Types-safe (v2.5.2, gak pake innerHTML)
+        btnAnswer.addEventListener('click', async () => { if (container.dataset.dragged === '1') { container.dataset.dragged = '0'; return; } await runAll(); });
+        const btnUndo = document.createElement('button'); btnUndo.id = 'msb-btn-undo'; btnUndo.className = 'msb-btn'; btnUndo.title = 'Hapus semua jawaban (undo)'; btnUndo.textContent = '↺';   // 🛡️ Trusted Types-safe
+        btnUndo.addEventListener('click', () => { if (container.dataset.dragged === '1') { container.dataset.dragged = '0'; return; } undoAll(); });
+        container.addEventListener('contextmenu', (e) => { e.preventDefault(); e.stopPropagation(); });   // right-click di bola = jangan nembus ke anti-right-click site
+        container.appendChild(btnAnswer); container.appendChild(btnUndo); root.appendChild(container); makeDraggable(container); restorePos(container); updateBadge();
+    }
+    let noQuizStreak = 0;
+    function ensureWidget() {
+        if (!document.body) return;
+        // 🙈 mode disembunyikan (tombol C) → bola di-remove & GAK dibangun ulang
+        // 🪟 IFRAME GUARD (v2.5.2, extension all_frames): di dalam iframe, bola cuma dibikin
+        //    kalau frame itu PUNYA soal (biar gak nongol di iframe iklan/script pihak ketiga).
+        const isTop = window === window.top;
+        if (ballHidden()) { const eb = document.getElementById('msb-container'); if (eb) eb.remove(); noQuizStreak = 0; return; }
+        // 👁️ ALWAYS_SHOW = true → bola tampil di SEMUA website (lewati cek soal).
+        //    false → perilaku lama: cuma muncul di halaman yang ke-detect ada soal.
+        if (!isTop) {   // 🪟 iframe: bola cuma kalau frame ini ada soal (ALWAYS_SHOW gak berlaku di iframe, anti iframe iklan)
+            const qs = detectQuestions(); const hasQuiz = qs.length > 0 || location.search.includes('msb=on');
+            if (!hasQuiz) {
+                if (++noQuizStreak >= 8 && Date.now() > protectUntil) { const eb = document.getElementById('msb-container'); if (eb) eb.remove(); }
+                return;
+            }
+            noQuizStreak = 0;
+        } else if (!CONFIG.ALWAYS_SHOW) {
+            const qs = detectQuestions(); const hasQuiz = qs.length > 0 || location.search.includes('msb=on');
+            if (!hasQuiz) {
+                // 👇 JANGAN langsung hapus! Situs/ekstensi kadang nyembunyiin konten sesaat
+                //    (right-click / tombol samping mouse / animasi) → deteksi kosong kilat-2an.
+                //    Baru dihapus kalau 8 cek berurutan (±6 dtk) kosong DAN gak lagi di-window proteksi klik.
+                if (++noQuizStreak >= 8 && Date.now() > protectUntil) { const eb = document.getElementById('msb-container'); if (eb) eb.remove(); }
+                return;
+            }
+            noQuizStreak = 0;
+        }
+        if (state.lastBody !== document.body) { state.lastBody = document.body; setTimeout(() => { injectStyles(); build(); attachBodyObserver(); }, 100); return; }
+        if (!document.getElementById('msb-container')) { injectStyles(); build(); } if (!document.getElementById('msb-styles')) injectStyles();
+    }
+    function attachBodyObserver() { if (state.domObserver) state.domObserver.disconnect(); if (!document.body) return; state.domObserver = new MutationObserver((mutations) => { for (const m of mutations) { for (const node of m.removedNodes) { if (node.id === 'msb-container' || (node.querySelector && node.querySelector('#msb-container'))) { setTimeout(ensureWidget, 100); return; } } } }); state.domObserver.observe(document.body, { childList: true, subtree: true }); }
+    function setupWatchdog() {
+        if (state.watchdogTimer) clearInterval(state.watchdogTimer); state.watchdogTimer = setInterval(ensureWidget, 800);
+        const rootObserver = new MutationObserver(() => { if (document.body && state.lastBody !== document.body) ensureWidget(); }); rootObserver.observe(document.documentElement, { childList: true, subtree: false }); attachBodyObserver();
+        // 🖱️ klik spesial (capture-phase: tetap kedengar walau situs stopPropagation)
+        //    → right-click (contextmenu) · middle (1) · tombol samping Back/Forward (3/4)
+        const specialClick = (e) => { if (e.button === 1 || e.button === 3 || e.button === 4) protectBall(); };
+        document.addEventListener('contextmenu', (e) => { protectBall(); }, true);
+        document.addEventListener('mousedown', specialClick, true);
+        document.addEventListener('mouseup', specialClick, true);
+        document.addEventListener('auxclick', specialClick, true);
+        window.addEventListener('pageshow', () => setTimeout(ensureWidget, 100));
+        // 🖥️ FULLSCREEN FIX (v2.5.4): pas game Quizizz/Wayground mulai, app-nya fullscreen
+        //    → elemen di luar subtree fullscreen GAK dirender browser → bola "ilang".
+        //    Solusi: pindahin bola ke dalam elemen fullscreen, balikin pas keluar.
+        const fsReposition = () => {
+            if (ballHidden()) { const b = document.getElementById('msb-container'); if (b) b.remove(); return; }   // 🐛 v2.7.4: mode hidden dihormati di fullscreen
+            const fs = document.fullscreenElement || document.webkitFullscreenElement || null;
+            const ball = document.getElementById('msb-container');
+            if (!ball) { setTimeout(ensureWidget, 150); setTimeout(fsReposition, 500); return; }   // kehapus saat transisi → bangun ulang lalu coba lagi
+            try {
+                if (fs && ball.parentElement !== fs && !fs.contains(ball)) fs.appendChild(ball);          // masuk fullscreen → ikut di dalam
+                else if (!fs && ball.parentElement !== document.body && document.body) document.body.appendChild(ball);   // keluar → balik ke body
+            } catch (e) {}
+            setTimeout(() => { const b = document.getElementById('msb-container'); if (fs && b && !fs.contains(b)) { try { fs.appendChild(b); } catch (e) {} } }, 1200);   // re-check: React kadang ngapus ulang
+        };
+        document.addEventListener('fullscreenchange', fsReposition);
+        document.addEventListener('webkitfullscreenchange', fsReposition);
+        document.addEventListener('visibilitychange', () => { if (!document.hidden) setTimeout(ensureWidget, 100); });
+        window.addEventListener('hashchange', () => setTimeout(ensureWidget, 100));
+        window.addEventListener('popstate', () => { protectBall(); setTimeout(ensureWidget, 100); });   // Back/Forward via keyboard/spa juga diproteksi
+        window.addEventListener('keydown', (e) => {
+            if (e.altKey && (e.key === 'm' || e.key === 'M')) { e.preventDefault(); toggleBall(); return; }
+            // Tombol C doang = toggle bola (di luar input) + proteksi bola 4 dtk.
+            // Ctrl/Cmd+C (copy) & ngetik 'c' di jawaban TIDAK ke-trigger.
+            if ((e.key === 'c' || e.key === 'C') && !e.ctrlKey && !e.metaKey && !e.altKey) {
+                protectBall();
+                const t = e.target;
+                const typing = t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable);
+                if (!typing) toggleBall();
+            }
+        });
+    }
+    function updateBadge() { const bd = document.getElementById('msb-badge'); if (!bd) return; const n = Object.keys(state.database).filter(k => k.startsWith('q_')).length; if (n > 0) { bd.classList.remove('hidden'); bd.textContent = n > 99 ? '99+' : n; } else bd.classList.add('hidden'); }
+    function makeDraggable(el) { let dragging = false, moved = false, sx, sy, ox, oy; el.addEventListener('mousedown', (e) => { dragging = true; moved = false; sx = e.clientX; sy = e.clientY; const r = el.getBoundingClientRect(); ox = r.left; oy = r.top; }); document.addEventListener('mousemove', (e) => { if (!dragging) return; const dx = e.clientX - sx, dy = e.clientY - sy; if (Math.abs(dx) > 3 || Math.abs(dy) > 3) moved = true; el.style.left = (ox + dx) + 'px'; el.style.top = (oy + dy) + 'px'; el.style.right = 'auto'; el.style.bottom = 'auto'; }); document.addEventListener('mouseup', () => { if (!dragging) return; dragging = false; if (moved) { el.dataset.dragged = '1'; const r = el.getBoundingClientRect(); localStorage.setItem(CONFIG.POS_KEY, JSON.stringify({ left: r.left, top: r.top })); } }); }
+    function restorePos(el) { try { const s = JSON.parse(localStorage.getItem(CONFIG.POS_KEY) || 'null'); if (s) { el.style.right = 'auto'; el.style.bottom = 'auto'; el.style.left = s.left + 'px'; el.style.top = s.top + 'px'; } } catch (e) {} }
+
+    /* Toggle bola via tombol C / Alt+M: sembunyi ↔ muncul (state ke-save).
+       Mode hidden = PURE ILANG: bola di-remove dari DOM, semua tanda ✓/✗
+       disembunyiin via class html.msb-gone → gak ada treven apapun di layar. */
+    function ballHidden() { try { return localStorage.getItem('msb_ball_hidden') === '1'; } catch (e) { return false; } }
+    function applyGoneClass() { try { document.documentElement.classList.toggle('msb-gone', ballHidden()); } catch (e) {} }
+    function toggleBall() {
+        const nowHidden = !ballHidden();   // kalau lagi kelihatan → sembunyikan
+        try { localStorage.setItem('msb_ball_hidden', nowHidden ? '1' : '0'); } catch (e) {}
+        applyGoneClass();
+        log(nowHidden ? '🙈 Bola PURE ILANG (bola + tanda ✓✗ disembunyiin — C lagi buat balikin)' : '👁️ Bola + tanda muncul lagi');
+        noQuizStreak = 0; setTimeout(ensureWidget, 50);
+    }
+
+    /* PROTEKSI KLIK SPESIAL: right-click / middle-click / tombol samping mouse (3/4)
+       → situs anti-copy biasanya nyembunyiin konten sesaat → bola jangan disentuh! */
+    let protectUntil = 0;
+    function protectBall(ms = 4000) { protectUntil = Date.now() + ms; noQuizStreak = 0; }
+
+    /* =========================================================================
+       RUN
+       ========================================================================= */
+    async function runAll() {
+        if (state.busy) { toast('Proses...', 1000); return; }
+        const qs = detectQuestions(); if (!qs.length) { toast('Tidak ada soal terdeteksi', 1500); return; }
+        if (!geminiKeys().length && !CONFIG.GROQ_API_KEY && !CONFIG.OPENROUTER_API_KEY && !localAIReady()) toast('Gak ada backend → isi Groq key / Gemini key', 5000);   // v2.5.8: gak nyesek mode Groq lagi
+        state.busy = true; state.aiCallCount = 0;
+        try {
+        log('=== MULAI v' + SCRIPT_VER + ' ===  Total soal:', qs.length, '| backend:', CONFIG.AI_BACKEND, '| gemini keys:', geminiKeys().length, `(hidup: ${liveGeminiKeys().live.length})`, '| openrouter:', CONFIG.OPENROUTER_API_KEY ? 'ada' : 'kosong', '| local:', localAIReady());
+        if (CONFIG.GEMINI_API_KEY) await getGeminiModelCandidates();
+        state.database = await readDB(state.blobId);
+        let ok = 0, fail = 0, warn = 0, imgOK = 0; const newAI = {};
+        for (let i = 0; i < qs.length; i++) {
+        const root = qs[i].root; const content = extractQuestionContent(qs[i]); const hash = content.text ? hashQ(content.text) : null; const hasImg = content.images.length > 0;
+            log(`[${i + 1}/${qs.length}] Tipe: ${content.typeInfo.type} | Options: ${content.options.length} | Imgs: ${content.images.length}`);
+            if (content.typeInfo.type === 'unknown') { addMark(root, 'fail'); fail++; continue; }
+            if (hash && state.database[hash]) { const d = state.database[hash]; if (applyAnswer(root, d.answer, content.typeInfo)) { addMark(root, 'ok'); ok++; } else { addMark(root, 'fail'); fail++; } continue; }
+            const result = await askAI(content);
+            if (result && result.answer) {
+                const conf = result.confidence || 50; const lowConf = conf < CONFIG.MIN_AI_CONFIDENCE;
+                if (applyAnswer(root, result.answer, content.typeInfo)) { if (lowConf) { addMark(root, 'warn'); warn++; } else { addMark(root, hasImg ? 'img' : 'ok'); if (hasImg) imgOK++; else ok++; } }
+                else { addMark(root, 'fail'); fail++; }
+                if (CONFIG.AUTO_SAVE_AI && hash && !lowConf) { newAI[hash] = { answer: result.answer, votes: 1, source: result.model || 'gemini', confidence: conf, type: content.typeInfo.type, model: result.model, text: content.text.substring(0, 200), updatedAt: Date.now() }; }
+            } else { addMark(root, 'fail'); fail++; }
+            if (i < qs.length - 1) await sleep(600);   // 🩹 v2.5.3: jeda antar soal — SPA butuh re-render, klik kilat bikin crash
+        }
+        if (Object.keys(newAI).length > 0) { const merged = { ...state.database, ...newAI, __ver: CACHE_VER }; if (await writeDB(state.blobId, merged)) state.database = merged; }
+        } finally { state.busy = false; updateBadge(); }   // 🐛 v2.7.4: busy SELALU ke-reset walau ada error di tengah
+        log('=== SELESAI ===');
+        let msg = `✓ ${ok}`; if (imgOK > 0) msg += ` · 👁 ${imgOK}`; if (warn > 0) msg += ` · ⚠ ${warn}`; if (fail > 0) msg += ` · ✗ ${fail}`;
+        log('Hasil:', msg);   // v2.3.2: gak ada toast — hasil cuma di console + tanda di soal
+    }
+
+    /* =========================================================================
+       INIT
+       ========================================================================= */
+    async function init() {
+        try { const m = localStorage.getItem('msb_ai_mode'); if (m && ['quality', 'gemma', 'fast', 'groq'].includes(m)) CONFIG.AI_MODE = m; } catch (e) {}
+        await waitForDOM(); injectStyles(); applyGoneClass(); build(); state.lastBody = document.body;   // applyGoneClass dulu → refresh pas mode hidden = gak ada flicker
+        keyState = loadKeyState(); saveKeyState();
+        state.blobId = localStorage.getItem(CONFIG.STORAGE_KEY); if (!state.blobId) { const id = await newBlob(); if (id) { state.blobId = id; localStorage.setItem(CONFIG.STORAGE_KEY, id); } }
+        state.database = await readDB(state.blobId);
+        if (state.database.__ver !== CACHE_VER) { log('🗑️ Cache versi lama dibuang (logika jawaban baru)'); state.database = { __ver: CACHE_VER }; if (state.blobId) await writeDB(state.blobId, state.database); }
+        updateBadge(); setupWatchdog();
+        const { keys, live } = liveGeminiKeys();
+        if (!keys.length && !localAIReady()) log('⚠️ Isi GEMINI_API_KEYS di CONFIG (atau enable AI lokal Chrome)');
+        else log('✅ Backend siap — Gemini keys:', keys.length, `(hidup: ${live.length}, exhausted: ${Object.keys(keyState.exhausted).length}, dead: ${Object.keys(keyState.dead).length})`, '| local:', localAIReady());
+    }
+
+    // Public API:
+    //   msb.run() / msb.undo() / msb.clearMarks()
+    //   msb.addGeminiKey('key') ← tambah key (kuota nambah) / msb.status() / msb.resetQuota()
+    //   msb.useGemini() / msb.useAuto() / msb.useGroq('key') / msb.useCerebras('key') / msb.useGithub('token')
+    //   msb.useOpenRouter('key') / msb.usePollinations() / msb.useLocal() / msb.models()
+    //   msb.testGemini() / msb.testGroq() / msb.testCerebras() / msb.testGithub() / msb.testPollinations() / msb.testLocal()
+    window.msb = {
+        run: runAll, undo: undoAll, clearMarks: clearMarksOnly, toggle: toggleBall,
+        useMode: (m) => {   // 🎛️ v2.6.1: pilih AI dari console — msb.useMode('quality'|'gemma'|'fast'|'groq')
+            if (!['quality', 'gemma', 'fast', 'groq'].includes(m)) return 'mode gak dikenal: ' + m + ' (pilihan: quality/gemma/fast/groq)';
+            CONFIG.AI_MODE = m; geminiModelCache = null; try { localStorage.setItem('msb_ai_mode', m); } catch (e) {}
+            log('🎛️ Mode AI:', m); toast('🎛️ AI: ' + m, 1500); return 'mode AI = ' + m;
+        },
+        addGeminiKey: (k) => {
+            if (!k) return console.log('❌ kasih key-nya: msb.addGeminiKey("AQ.Ab8...")');
+            CONFIG.GEMINI_API_KEYS.push(k);
+            const idx = geminiKeys().indexOf(k);
+            delete keyState.exhausted[idx]; delete keyState.dead[idx]; saveKeyState();
+            log('🔑 Gemini key #' + (idx + 1) + ' ditambah (' + maskKey(k) + ') — kuota nambah ~500 req/hari');
+            toast('✅ Key #' + (idx + 1) + ' ditambah — total ' + geminiKeys().length + ' key', 2500);
+            return 'total key: ' + geminiKeys().length;
+        },
+        status: () => {
+            const { keys, live } = liveGeminiKeys();
+            console.log('📊 === STATUS MSB v2.0 (unlimited) ===');
+            console.log('🔐 Gemini keys:', keys.length, '| hidup:', live.length);
+            keys.forEach((k, i) => console.log(`   key#${i + 1} ${maskKey(k)} → ${keyState.dead[i] ? '🔴 DEAD (invalid)' : keyState.exhausted[i] ? '🟡 EXHAUSTED (429)' : '🟢 OK'}`));
+            console.log('🚫 Provider mati hari ini:', Object.keys(keyState.dead).filter(n => isNaN(n)).join(', ') || 'tidak ada');
+            console.log('📌 Model Gemini aktif:', geminiModelCache || 'belum ada');
+            console.log('🧠 AI calls sesi ini:', state.aiCallCount, '| backend:', CONFIG.AI_BACKEND);
+            console.log('💾 Jawaban ter-cache (blob):', Object.keys(state.database).length);
+            return keyState;
+        },
+        resetQuota: () => {
+            keyState = freshKeyState(); saveKeyState(); geminiModelCache = null;
+            Object.keys(provFailCount).forEach(k => delete provFailCount[k]);
+            log('🔄 Semua penanda exhausted/dead direset — semua key & provider aktif lagi');
+            toast('🔄 Kuota & provider direset', 2000);
+        },
+        clearCache: async () => {
+            state.database = { __ver: CACHE_VER };
+            if (state.blobId) await writeDB(state.blobId, state.database);
+            updateBadge();
+            log('🗑️ Cache jawaban DIKOSONGKAN — semua soal akan ditanya ulang ke AI (jawaban lama/salah gak dipakai lagi)');
+            toast('🗑️ Cache jawaban dikosongkan', 2000);
+            return 'cache cleared';
+        },
+        setGeminiKey: (key) => { if (key) { CONFIG.GEMINI_API_KEYS = [key]; CONFIG.GEMINI_API_KEY = ''; keyState = freshKeyState(); saveKeyState(); } geminiModelCache = null; log('🔑 Gemini key diset (daftar di-reset ke 1 key)'); toast('Gemini key diset', 1500); },
+        useGemini: (key) => { if (key) { CONFIG.GEMINI_API_KEY = key; geminiModelCache = null; } CONFIG.AI_BACKEND = 'gemini'; log('🔁 -> gemini dulu untuk SEMUA soal'); toast('Backend: Gemini (semua soal)', 2000); },
+        useAuto: () => { CONFIG.AI_BACKEND = 'auto'; log('🔁 -> auto UNLIMITED (Gemini rotasi key → Groq → Cerebras → GitHub → Polli → lokal)'); toast('Backend: Auto (unlimited)', 2000); },
+        useGroqFirst: () => { CONFIG.AI_BACKEND = 'groq'; log('🔁 -> GROQ UTAMA (gpt-oss-120b, fallback Gemini)'); toast('Backend: Groq utama', 2000); },
+        useOpenRouter: (key) => { if (key) { CONFIG.OPENROUTER_API_KEY = key; openRouterModelsCache = null; } CONFIG.AI_BACKEND = 'openrouter'; log('🔁 -> openrouter'); toast('Backend: OpenRouter (:free)', 2000); },
+        usePollinations: () => { CONFIG.AI_BACKEND = 'pollinations'; log('🔁 -> pollinations (kemungkinan 402 paywall)'); toast('Backend: Pollinations', 2000); },
+        useGroq: (key) => { if (key) { CONFIG.GROQ_API_KEY = key; } CONFIG.AI_BACKEND = 'groq'; log('🔁 -> groq (14k req/hari, gratis)'); toast('Backend: Groq', 2000); },
+        useCerebras: (key) => { if (key) { CONFIG.CEREBRAS_API_KEY = key; } CONFIG.AI_BACKEND = 'cerebras'; log('🔁 -> cerebras'); toast('Backend: Cerebras', 2000); },
+        useGithub: (token) => { if (token) { CONFIG.GITHUB_TOKEN = token; } CONFIG.AI_BACKEND = 'github'; log('🔁 -> github models'); toast('Backend: GitHub Models', 2000); },
+        useLocal: () => { CONFIG.AI_BACKEND = 'local'; state.localSession = null; log('🔁 -> local'); toast('Backend: AI lokal', 2000); },
+        models: async () => {
+            const cands = await getGeminiModelCandidates();
+            console.log('🤖 Kandidat Gemini (urut prioritas):', cands);
+            console.log('📌 Cached (model terbukti jalan):', geminiModelCache || 'belum ada');
+            return cands;
+        },
+        testGemini: async () => {
+            if (!CONFIG.GEMINI_API_KEY) return console.log('❌ Isi Gemini key dulu');
+            const cands = await getGeminiModelCandidates();
+            if (!cands.length) return console.log('❌ Gagal tentukan model');
+            for (const m of cands.slice(0, CONFIG.GEMINI_MAX_ATTEMPTS)) {
+                try {
+                    const url = `https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${encodeURIComponent(CONFIG.GEMINI_API_KEY)}`;
+                    const res = await smartFetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ contents: [{ parts: [{ text: 'Jawab singkat: ibu kota Indonesia?' }] }] }) });
+                    if (!res.ok) { console.log(`❌ ${m}: HTTP ${res.status}`); continue; }
+                    const j = await res.json();
+                    const text = (j?.candidates?.[0]?.content?.parts || []).filter(p => p.text && !p.thought).map(p => p.text).join('');
+                    if (!text.trim()) { console.log(`⚠️ ${m}: kosong (${j?.candidates?.[0]?.finishReason || j?.promptFeedback?.blockReason || '?'})`); continue; }
+                    geminiModelCache = m;
+                    console.log('✅ Gemini (' + m + ') ->', text.trim());
+                    return;
+                } catch (e) { console.log('❌ ' + m + ':', e); }
+            }
+            console.log('❌ Semua kandidat model gagal');
+        },
+        testLocal: async () => { if (!localAIReady()) return console.log('❌ window.ai gak ada'); try { const s = await getLocalAIFactory().create({ temperature: 0.2 }); console.log('✅ Local (Gemma 4) ->', await s.prompt('Ibu kota Indonesia?')); } catch (e) { console.log('❌ Local error:', e); } },
+        testPollinations: async () => {
+            try {
+                const res = await smartFetch('https://text.pollinations.ai/openai', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model: CONFIG.POLLI_MODELS[0], messages: [{ role: 'user', content: 'Jawab singkat: ibu kota Indonesia?' }], temperature: 0.2, private: true }) });
+                if (res.status === 402 || res.status === 403) return console.log('🚫 Pollinations kena paywall (HTTP ' + res.status + ') — pakai Groq/Cerebras/GitHub aja');
+                if (!res.ok) return console.log('❌ Pollinations: HTTP', res.status);
+                const j = await res.json();
+                console.log('✅ Pollinations (' + CONFIG.POLLI_MODELS[0] + ') ->', j?.choices?.[0]?.message?.content || JSON.stringify(j).slice(0, 100));
+            } catch (e) { console.log('❌', e); }
+        },
+        testGroq: async () => {
+            if (!CONFIG.GROQ_API_KEY) return console.log('❌ Isi GROQ_API_KEY dulu (GRATIS: https://console.groq.com/keys)');
+            await askAIGroq({ text: 'Jawab singkat: ibu kota Indonesia?', images: [], typeInfo: { type: 'text', options: [] }, options: [] });
+            console.log('(cek log di atas — sukses = jawaban Jakarta)');
+        },
+        testCerebras: async () => {
+            if (!CONFIG.CEREBRAS_API_KEY) return console.log('❌ Isi CEREBRAS_API_KEY dulu (GRATIS: https://cloud.cerebras.ai)');
+            await askAICerebras({ text: 'Jawab singkat: ibu kota Indonesia?', images: [], typeInfo: { type: 'text', options: [] }, options: [] });
+            console.log('(cek log di atas — sukses = jawaban Jakarta)');
+        },
+        testGithub: async () => {
+            if (!CONFIG.GITHUB_TOKEN) return console.log('❌ Isi GITHUB_TOKEN dulu (GRATIS: buat PAT di https://github.com/settings/tokens, tanpa scope)');
+            await askAIGithub({ text: 'Jawab singkat: ibu kota Indonesia?', images: [], typeInfo: { type: 'text', options: [] }, options: [] });
+            console.log('(cek log di atas — sukses = jawaban Jakarta)');
+        },
+        testOpenRouter: async () => {
+            if (!CONFIG.OPENROUTER_API_KEY) return console.log('❌ Isi OPENROUTER_API_KEY dulu (gratis: https://openrouter.ai/keys)');
+            const models = await getOpenRouterFreeModels();
+            console.log('🟣 Model :free tersedia:', models.length);
+            for (const m of models.slice(0, CONFIG.GEMINI_MAX_ATTEMPTS)) {
+                try {
+                    const res = await smartFetch('https://openrouter.ai/api/v1/chat/completions', { method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + CONFIG.OPENROUTER_API_KEY }, body: JSON.stringify({ model: m, messages: [{ role: 'user', content: 'Jawab singkat: ibu kota Indonesia?' }], temperature: 0.2, max_tokens: 256 }) });
+                    if (!res.ok) { console.log(`❌ ${m}: HTTP ${res.status}`); continue; }
+                    const j = await res.json();
+                    const text = j?.choices?.[0]?.message?.content || '';
+                    if (!text.trim()) { console.log(`⚠️ ${m}: kosong`); continue; }
+                    openRouterModelsCache = [m];
+                    console.log('✅ OpenRouter (' + m + ') ->', text.trim());
+                    return;
+                } catch (e) { console.log('❌ ' + m + ':', e); }
+            }
+            console.log('❌ Semua model :free gagal');
+        },
+        copyRoom: () => { navigator.clipboard.writeText(state.blobId); toast('Room ID dicopy!', 1500); },
+        rebuild: () => { state.lastBody = null; ensureWidget(); },
+        inspect: () => { const qs = detectQuestions(); console.log('=== INSPECT v' + SCRIPT_VER + ' ===  Soal:', qs.length, '| backend:', CONFIG.AI_BACKEND, '| key:', CONFIG.GEMINI_API_KEY ? 'ada' : 'kosong', '| local:', localAIReady()); if (!qs.length) return 'no questions'; const c = extractQuestionContent(qs[0]); console.log('Tipe:', c.typeInfo.type, '| Options:', c.options.length, '| Images:', c.images.length); console.log('Teks:', c.text.substring(0, 200)); return c; }
+    };
+
+    /* Sinkron key dari extension popup (chrome.storage → bridge.js → postMessage).
+       Di userscript ini jadi no-op (gak ada yang ngirim pesan ini). */
+    window.addEventListener('message', (e) => {
+        const d = e && e.data;
+        if (!d || d.type !== 'msb_keys' || e.source !== window) return;
+        try {
+            if (typeof d.groq === 'string' && d.groq && d.groq !== CONFIG.GROQ_API_KEY) { CONFIG.GROQ_API_KEY = d.groq; providerModelCaches['Groq'] = null; log('🔑 Groq key diterima dari popup'); }
+            if (Array.isArray(d.gemini)) {
+                const incoming = d.gemini.filter(Boolean);
+                if (incoming.length && JSON.stringify(incoming) !== JSON.stringify(geminiKeys())) { CONFIG.GEMINI_API_KEYS = incoming; keyState = freshKeyState(); saveKeyState(); geminiModelCache = null; log('🔑', incoming.length, 'Gemini key diterima dari popup'); }
+            }
+            if (d.mode && ['quality', 'gemma', 'fast', 'groq'].includes(d.mode) && d.mode !== CONFIG.AI_MODE) { CONFIG.AI_MODE = d.mode; geminiModelCache = null; log('🎛️ Mode AI diterima dari popup:', d.mode); }
+        } catch (err) {}
+    });
+
+    init();
+
+})();
