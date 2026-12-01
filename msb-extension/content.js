@@ -1,9 +1,9 @@
 /* ============================================================
-   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v2.6.2
+   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v2.6.3
    Content script world:MAIN. Key diisi lewat POPUP (chrome.storage
    → bridge.js → postMessage) — berlaku di semua situs.
-   v2.6.2: DEFAULT GROQ dulu (kayak versi lama) — fallback pintar
-   Flash → Gemma 3 27B → lite. Mode AI tetap bisa dipilih di popup.
+   v2.6.3: STABILITY — Groq utama → Flash → Flash-Lite → lokal.
+   Gemma dipinggirkan dari rantai default. Gak ada fitur baru.
    ============================================================ */
 
 
@@ -30,6 +30,11 @@
        - Semua mode lain (quality/gemma/fast) tetap tersedia di dropdown popup.
        - Groq sendiri tetap pakai otak penuh: prompt tutor Kurikulum Merdeka +
          reasoning medium (sudah sejak v2.5.3).
+
+       CHANGELOG 2.6.3 (STABILITY — GROQ AJA, GAK ADA EKSPERIMEN):
+       - Rantai default: Groq (1.000/hari) → Gemini Flash → Flash-Lite → lokal.
+         GEMMA DIPINGGIRKAN dari rantai default (gak dipanggil kecuali di mode 'gemma').
+       - Gak ada fitur baru. Cuma ngestabilin yang udah jalan.
 
        CHANGELOG 2.6.1 (PILIH AI SENDIRI + GAK CUMA 10 SOAL PINTAR):
        - NEW AI MODE SELECTOR di POPUP (dropdown "Mode AI"):
@@ -867,7 +872,7 @@
         const mode = CONFIG.AI_MODE || 'quality';
         if (mode === 'gemma') { if (isGemma27) s += 70; if (isFlash) s += 25; if (isLite) s += 10; }
         else if (mode === 'fast') { if (isLite) s += 60; if (isGemma27) s += 30; if (isFlash) s += 25; }
-        else { if (isFlash) s += 60; if (isGemma27) s += 55; if (isLite) s -= 30; }   // quality (default)
+        else { if (isFlash) s += 60; if (isLite) s += 25; if (isGemma27) s -= 10; }   // quality/default (v2.6.3): flash → lite → gemma (gemma dipinggirkan, kadang gak tersedia di semua akun)
         if (isGemmaSmall) s -= 20;                              // gemma kecil (12b/4b/1b) → kurang pinter
         if (hasImg || mode !== 'fast') {                        // 👁️ vision: flash & gemma27 multimodal
             if (isFlash) s += 60;
