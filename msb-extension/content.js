@@ -1,9 +1,10 @@
 /* ============================================================
-   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v2.6.3
+   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v2.6.4
    Content script world:MAIN. Key diisi lewat POPUP (chrome.storage
    → bridge.js → postMessage) — berlaku di semua situs.
-   v2.6.3: STABILITY — Groq utama → Flash → Flash-Lite → lokal.
-   Gemma dipinggirkan dari rantai default. Gak ada fitur baru.
+   v2.6.4: FIX regression deteksi — radio input gak kebuang filter,
+   Benar/Salah jadi opsi lagi, jalur profile-situs konsisten, +profile
+   alazhar33 (infinityfree dll). Groq utama.
    ============================================================ */
 
 
@@ -30,6 +31,19 @@
        - Semua mode lain (quality/gemma/fast) tetap tersedia di dropdown popup.
        - Groq sendiri tetap pakai otak penuh: prompt tutor Kurikulum Merdeka +
          reasoning medium (sudah sejak v2.5.3).
+
+       CHANGELOG 2.6.4 (FIX REGRESSION DETEKSI — Moodle/alazhar33 & soal Benar-Salah):
+       - 🐛 BUG #1 (BIANG KEROK "Options: 0" SEJAK v2.5.7!): filter tombol UI ngebuang
+         semua elemen innerText-nya kosong → RADIO INPUT (yang gak punya innerText!)
+         kebuang semua → situs radio (Moodle/quiz lama) gak ke-detect. Sekarang
+         INPUT (radio/checkbox) GAK PERNAH difilter.
+       - 🐛 BUG #2: "Benar"/"Salah" ketudung filter tombol-UI (padahal itu jawaban
+         soal TRUE/FALSE Indonesia!) → dibolehin lagi sebagai opsi.
+       - 🐛 BUG #3: jalur profile-situs balikin ELEMEN, jalur lain balikin PAIR
+         {root, srcOptions} → mismatch bikin situs berprofile error. Sekarang
+         SEMUA jalur balikin pair konsisten.
+       - NEW profile situs: 'alazhar33' (alazhar33.infinityfree.me & sembarang domain
+         alazhar33) → selector Moodle .que/.qtext.
 
        CHANGELOG 2.6.3 (STABILITY — GROQ AJA, GAK ADA EKSPERIMEN):
        - Rantai default: Groq (1.000/hari) → Gemini Flash → Flash-Lite → lokal.
@@ -419,7 +433,7 @@
     /* CACHE VERSIONING: ganti logika jawaban = naikin ini → cache lama auto-dibuang
        (jawaban lama yang salah gak kepake lagi). Harus ikut versi script. */
     const CACHE_VER = 'msb-v2.6.0';   // 🗑️ jawaban era Groq-diurnalkan dibuang — Flash penuh jawab ulang
-    const SCRIPT_VER = '2.6.2';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
+    const SCRIPT_VER = '2.6.4';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
 
     /* =========================================================================
        KUOTA / KEY STATE (MODE UNLIMITED)
@@ -460,6 +474,7 @@
 
     const SITES = {
         'smaialazhar33.sch.id': { questionSelector: '.que', questionTextSel: '.qtext' },
+        'alazhar33': { questionSelector: '.que', questionTextSel: '.qtext' },   // 🆕 v2.6.4: Moodle alazhar33 di hosting manapun (infinityfree dll)
         'moodle': { questionSelector: '.que', questionTextSel: '.qtext' },
         'docs.google.com': { questionSelector: '.freebirdFormviewerViewItemsItemItem', questionTextSel: '.freebirdFormviewerViewItemsItemTitle' },
         'forms.gle': { questionSelector: '.freebirdFormviewerViewItemsItemItem', questionTextSel: '.freebirdFormviewerViewItemsItemItemTitle' },
@@ -584,14 +599,15 @@
             if (best) { best.forEach(k => els.push(k)); log('🧩 opsi polos ke-detect (grup sibling seragam):', best.length); }
         }
         // 🧹 v2.5.7: buang tombol UI (bukan jawaban) + duplikat — biar AI & klik gak nyasar
-        const UI_WORD_RE = /^(skip|next|prev(ious)?|submit|kirim|lanjut(berikutnya)?|mulai|start|exit|keluar|quit|report|lapor(hilang)?|hint|bantuan|50\s*\/?\s*50|power\s*up|bonus|erase|remove|hapus|check|periksa|timer|waktu|score|skor|poin(t)?s?|streak|combo|play|main lagi?|join|gabung|ready|siap|lobby|leave|cancel|batal|close|tutup|reload|refresh|help|settings|pengaturan|fullscreen|layar\s*penuh|volume|suara|mute|game\s*over|menang|kalah|benar|salah|welcome|selamat\s*datang|logo|quizizz|wayground|menu|home|beranda|dashboard|profil|logout|keluar\s*akun|\d{1,2}\s*\/\s*\d{1,2})$/i;
+        const UI_WORD_RE = /^(skip|next|prev(ious)?|submit|kirim|lanjut(berikutnya)?|mulai|start|exit|keluar|quit|report|lapor(hilang)?|hint|bantuan|50\s*\/?\s*50|power\s*up|bonus|erase|remove|hapus|check|periksa|timer|waktu|score|skor|poin(t)?s?|streak|combo|play|main lagi?|join|gabung|ready|siap|lobby|leave|cancel|batal|close|tutup|reload|refresh|help|settings|pengaturan|fullscreen|layar\s*penuh|volume|suara|mute|game\s*over|menang|kalah|welcome|selamat\s*datang|logo|quizizz|wayground|menu|home|beranda|dashboard|profil|logout|keluar\s*akun|\d{1,2}\s*\/\s*\d{1,2})$/i;
         const seenT = new Set();
-        els = els.filter(el => { const t = (el.innerText || '').trim(); const k = el.tagName + '|' + t; if (seenT.has(k)) return false; if (!t || t.length > 120 || UI_WORD_RE.test(t)) return false; seenT.add(k); return true; });
+        els = els.filter(el => { if (el.tagName === 'INPUT') return true;   // 🐛 v2.6.4: radio/checkbox GAK PERNAH difilter (innerText-nya kosong, dulu kebuang semua!)
+            const t = (el.innerText || '').trim(); const k = el.tagName + '|' + t; if (seenT.has(k)) return false; if (!t || t.length > 120 || UI_WORD_RE.test(t)) return false; seenT.add(k); return true; });
         return els;
     }
     function detectQuestions() {
         const site = matchSite();
-        if (site && site.questionSelector) { const els = qa(site.questionSelector); if (els.length) return dedupeRoots(els); }
+        if (site && site.questionSelector) { const els = qa(site.questionSelector); if (els.length) return dedupeRoots(els).map(el => ({ root: el, srcOptions: [] })); }   // 🐛 v2.6.4: PAIR konsisten (dulu balikin elemen → mismatch dgn runAll)
         const optionEls = collectOptions(document); const roots = new Map();
         for (const el of optionEls) { const r = findQuestionRoot(el); if (r) { if (!roots.has(r)) roots.set(r, new Set()); roots.get(r).add(el); } }   // 🔗 v2.5.9: opsi penangkap root DIBAWA IKUT
         if (roots.size) return dedupeRootPairs([...roots.entries()].map(([r, s]) => ({ root: r, srcOptions: [...s] })));
