@@ -1,11 +1,12 @@
 /* ============================================================
-   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v2.7.6
+   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v2.8.0
    Content script world:MAIN. Key diisi lewat POPUP (chrome.storage
    → bridge.js → postMessage) — berlaku di semua situs.
-   v2.7.6: FIX MULTI-JAWABAN — frasa generik ("pilih jawaban yang
-   benar" dll) dihapus dari MULTI_HINT: soal PG NORMAL gak ke-flag
-   multi lagi → jalur jawaban tunggal persis versi lama. Soal multi
-   genuine: klik SEMUA opsi + radio asli pakai name-strip.
+   v2.8.0 SMART IMAGE: loader 4-tahap (CORS → no-CORS → fetch→blob
+   → bridge BINARY imun CSP) — gambar server sekolah/CBT tanpa CORS
+   tetap sampai ke AI. Lazy-src/srcset/CSS-background ikut dikumpul.
+   Cap total 5 gambar/request (Groq limit) + KB budget. Prompt
+   vision: grafik/peta/tabel/diagram dibaca detail.
    ============================================================ */
 
 
@@ -484,6 +485,9 @@
         MIN_IMAGE_QUALITY: 0.75,      // 🖼️ v2.7.1: kompresi GAK BOLEH turun di bawah ini (dulu sampe 0.5 → buram)
         MAX_IMAGE_DIM: 2048,
         MAX_IMAGE_KB: 1200,
+        MAX_TOTAL_ATTS: 5,            // 🖼️ v2.8.0: max TOTAL gambar/request (Groq llama-4 limit 5; dulu bisa 9 → 400 error → soal gagal total)
+        ATTS_KB_BUDGET: 4200,         // 🖼️ v2.8.0: budget KB total semua gambar → per-gambar di-scale biar payload gak bengkak
+        IMG_TIMEOUT: 6000,            // 🖼️ v2.8.0: timeout load 1 gambar
         MIN_APPLY_SCORE: 60,
         MIN_AI_CONFIDENCE: 40,
         VERIFY_BELOW: 95,              // 👈 confidence di bawah ini → jawaban DIVERIFIKASI ulang sebelum diklik (v2.5.7: 90→95, hampir semua dicek)
@@ -499,8 +503,8 @@
 
     /* CACHE VERSIONING: ganti logika jawaban = naikin ini → cache lama auto-dibuang
        (jawaban lama yang salah gak kepake lagi). Harus ikut versi script. */
-    const CACHE_VER = 'msb-v2.7.6';   // 🗑️ prompt MCQ/vision berubah → semua ditanya ulang
-    const SCRIPT_VER = '2.7.6';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
+    const CACHE_VER = 'msb-v2.8.0';   // 🗑️ prompt MCQ/vision berubah → semua ditanya ulang
+    const SCRIPT_VER = '2.8.0';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
 
     /* =========================================================================
        KUOTA / KEY STATE (MODE UNLIMITED)
@@ -736,7 +740,7 @@
         //    ke-detect sama pencari soal tetap dianggap "unknown | Options: 0".
         const divOpts = collectOptions(root).filter(e => e.tagName !== 'INPUT' && isClickableOption(e) && !e.querySelector('input'));
         const qText = getQuestionText(root); const isMulti = CONFIG.MULTI_HINT.test(qText);
-        const build = (list) => list.map((el, idx) => { const im = (el.tagName !== 'INPUT' && el.querySelector) ? el.querySelector('img') : null; return { idx, letter: String.fromCharCode(97 + idx), text: cleanOptText(getOptionText(el, root)) || (im ? (im.alt || '').trim() : ''), imageSrc: im ? (im.src || im.getAttribute('data-src') || '') : '', el, input: el.tagName === 'INPUT' ? el : null }; }).filter(o => o.text || o.imageSrc);
+        const build = (list) => list.map((el, idx) => { const im = (el.tagName !== 'INPUT' && el.querySelector) ? el.querySelector('img') : null; return { idx, letter: String.fromCharCode(97 + idx), text: cleanOptText(getOptionText(el, root)) || (im ? (im.alt || '').trim() : ''), imageSrc: im ? (im.src || im.getAttribute('data-src') || '') : bgImageOf(el), el, input: el.tagName === 'INPUT' ? el : null }; }).filter(o => o.text || o.imageSrc);
         if (checks.length >= 2) return { type: 'checkbox', multi: true, options: build(checks), inputEl: null, selectEl: null };
         if (radios.length >= 2) return { type: 'radio', multi: isMulti, options: build(radios), inputEl: null, selectEl: null };   // 🐛 v2.7.5: soal multi-jawaban yang di-render RADIO tetap dianggap multi → AI diminta SEMUA huruf, applyAnswer ngeklik semuanya (dulu cuma 1!)
         if (divOpts.length >= 2) return { type: isMulti ? 'checkbox' : 'radio', multi: isMulti, options: build(divOpts), inputEl: null, selectEl: null };
@@ -755,7 +759,7 @@
         // 🔗 v2.5.9: opsi yang MENANGKAP root ini pas deteksi awal → dipakai LANGSUNG.
         //    Dulu di-deteksi ulang pakai jalur berbeda yang bisa gagal → "Options: 0" selamanya.
         if ((!result.typeInfo.options || !result.typeInfo.options.length) && entry && entry.srcOptions && entry.srcOptions.length) {
-            const buildL = (list) => list.map((el, idx) => { const im = (el.tagName !== 'INPUT' && el.querySelector) ? el.querySelector('img') : null; return { idx, letter: String.fromCharCode(97 + idx), text: cleanOptText(getOptionText(el, root)) || (im ? (im.alt || '').trim() : ''), imageSrc: im ? (im.src || im.getAttribute('data-src') || '') : '', el, input: el.tagName === 'INPUT' ? el : null }; }).filter(o => o.text || o.imageSrc);
+            const buildL = (list) => list.map((el, idx) => { const im = (el.tagName !== 'INPUT' && el.querySelector) ? el.querySelector('img') : null; return { idx, letter: String.fromCharCode(97 + idx), text: cleanOptText(getOptionText(el, root)) || (im ? (im.alt || '').trim() : ''), imageSrc: im ? (im.src || im.getAttribute('data-src') || '') : bgImageOf(el), el, input: el.tagName === 'INPUT' ? el : null }; }).filter(o => o.text || o.imageSrc);
             const first = entry.srcOptions[0];
             const isInput = first && first.tagName === 'INPUT';
             const multi = isInput ? first.type === 'checkbox' : CONFIG.MULTI_HINT.test(result.text || '');
@@ -800,7 +804,9 @@
         result.optionImageSrcs = (result.options || []).filter(o => o.imageSrc).map(o => { let src = o.imageSrc; try { src = new URL(src, location.href).href; } catch (e) {} return { letter: o.letter, src }; });   // 🐛 v2.7.4: relatif → absolute
         const seen = new Set();
         qa('img', root).forEach(img => {
-            const src = img.src || img.getAttribute('data-src'); if (!src || seen.has(src)) return;
+            let src = img.currentSrc || img.src || img.getAttribute('data-src') || img.getAttribute('data-lazy-src') || img.getAttribute('data-original') || img.getAttribute('data-echo') || '';   // 🖼️ v2.8.0: lazy-image attributes — dulu cuma src/data-src
+            if (!src && (img.getAttribute('srcset') || '')) { const cands = img.getAttribute('srcset').split(',').map(x => x.trim().split(/\s+/)[0]).filter(Boolean); if (cands.length) src = cands[cands.length - 1]; }
+            if (!src || seen.has(src)) return;
             if (img.width > 0 && img.width < 80 && img.height > 0 && img.height < 80) return;
             if (src.includes('/icon') || src.includes('icon_')) return; if (src.startsWith('data:image/gif')) return;
             seen.add(src); result.images.push({ src, alt: img.alt || '', width: img.naturalWidth || img.width, height: img.naturalHeight || img.height });
@@ -839,12 +845,12 @@
             const id = 'f' + (++bridgeSeq) + '_' + Date.now();
             const t = setTimeout(() => { bridgePending.delete(id); resolve(null); }, 45000);
             bridgePending.set(id, r => { clearTimeout(t); resolve(r); });
-            try { window.postMessage({ type: 'msb_fetch', id, url, opts: { method: opts.method || 'GET', headers: opts.headers || {}, body: opts.body } }, '*'); }
+            try { window.postMessage({ type: 'msb_fetch', id, url, opts: { method: opts.method || 'GET', headers: opts.headers || {}, body: opts.body, binary: opts.binary } }, '*'); }   // 🖼️ v2.8.0: flag binary utk gambar
             catch (e) { clearTimeout(t); bridgePending.delete(id); resolve(null); }
         });
     }
     async function smartFetch(url, opts = {}) {
-        try { return await smartFetch(url, opts); }
+        try { return await fetch(url, opts); }   // 🩹 v2.8.0: DULU `smartFetch(url, opts)` = rekursi tak hingga → selalu stack-overflow → SEMUA fetch selalu lewat bridge (lambat)
         catch (e) {   // CSP/network block → coba lewat bridge
             const br = await bridgeFetch(url, opts);
             if (!br) throw e;
@@ -858,29 +864,57 @@
     /* =========================================================================
        IMAGE HELPERS
        ========================================================================= */
-    function loadImage(src) { return new Promise(resolve => { if (src.startsWith('data:')) { const img = new Image(); img.onload = () => resolve(img); img.onerror = () => resolve(null); img.src = src; return; } const img = new Image(); img.crossOrigin = 'anonymous'; const timeout = setTimeout(() => resolve(null), 5000); img.onload = () => { clearTimeout(timeout); resolve(img); }; img.onerror = () => { clearTimeout(timeout); resolve(null); }; img.src = src; }); }
-    function imgElementToBase64(img) { try { let w = img.naturalWidth || img.width, h = img.naturalHeight || img.height; const canvas = document.createElement('canvas'); if (w > CONFIG.MAX_IMAGE_DIM || h > CONFIG.MAX_IMAGE_DIM) { const scale = CONFIG.MAX_IMAGE_DIM / Math.max(w, h); w = Math.floor(w * scale); h = Math.floor(h * scale); } canvas.width = w; canvas.height = h; const ctx = canvas.getContext('2d'); ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, canvas.width, canvas.height); ctx.drawImage(img, 0, 0, w, h); let q = CONFIG.IMAGE_QUALITY, dataUrl = canvas.toDataURL('image/jpeg', q); while (dataUrl.length > CONFIG.MAX_IMAGE_KB * 1024 && q > CONFIG.MIN_IMAGE_QUALITY) { q -= 0.05; dataUrl = canvas.toDataURL('image/jpeg', q); } return dataUrl; } catch (e) { return null; } }
+    function loadRawImage(src, withCors) { return new Promise(resolve => { const img = new Image(); if (withCors) { try { img.crossOrigin = 'anonymous'; } catch (e) {} } const timeout = setTimeout(() => resolve(null), CONFIG.IMG_TIMEOUT); img.onload = () => { clearTimeout(timeout); resolve(img); }; img.onerror = () => { clearTimeout(timeout); resolve(null); }; img.src = src; }); }
+    function dataUrlFromBlob(blob) { return new Promise(res => { try { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.onerror = () => res(null); fr.readAsDataURL(blob); } catch (e) { res(null); } }); }
+    function canvasUsable(img) { try { const c = document.createElement('canvas'); c.width = 2; c.height = 2; c.getContext('2d').drawImage(img, 0, 0, 2, 2); c.toDataURL('image/png'); return true; } catch (e) { return false; } }
+    /* 🖼️ v2.8.0 SMART LOADER — 4 tahap: (1) crossOrigin anonymous (canvas aman utk CDN dgn CORS),
+       (2) TANPA CORS — server sekolah/CBT gak kasih ACAO pun tetap ke-load (same-origin = canvas gak tainted),
+       (3) fetch → blob → dataURL, (4) bridge BINARY (isolated world, imun CSP + CORS).
+       Dulu: cross-origin tanpa CORS header → null langsung → gambar GAK PERNAH sampai ke AI. */
+    async function loadImage(src) {
+        if (src.startsWith('data:')) return loadRawImage(src, false);
+        let img = await loadRawImage(src, true);
+        if (img && canvasUsable(img)) return img;
+        img = await loadRawImage(src, false);
+        if (img && canvasUsable(img)) { log('🖼️ loader tahap-2 (no-CORS) OK'); return img; }
+        try { const r = await fetch(src); if (r.ok) { const du = await dataUrlFromBlob(await r.blob()); if (du) { const im2 = await loadRawImage(du, false); if (im2 && canvasUsable(im2)) { log('🖼️ loader tahap-3 (fetch→blob) OK'); return im2; } } } } catch (e) {}
+        try { const br = await bridgeFetch(src, { binary: true }); if (br && br.b64) { const im3 = await loadRawImage('data:image;base64,' + br.b64, false); if (im3 && canvasUsable(im3)) { log('🖼️ loader tahap-4 (bridge binary) OK'); return im3; } } } catch (e) {}
+        if (img) { log('🖼️ gambar ke-load tapi tainted semua (CORS+CSP): ' + src.slice(0, 90)); return img; }
+        log('🖼️ gambar GAGAL load total: ' + src.slice(0, 90));
+        return null;
+    }
+    function imgElementToBase64(img, kb) { const KB = kb || CONFIG.MAX_IMAGE_KB; try { let w = img.naturalWidth || img.width, h = img.naturalHeight || img.height; const canvas = document.createElement('canvas'); if (w > CONFIG.MAX_IMAGE_DIM || h > CONFIG.MAX_IMAGE_DIM) { const scale = CONFIG.MAX_IMAGE_DIM / Math.max(w, h); w = Math.floor(w * scale); h = Math.floor(h * scale); } canvas.width = w; canvas.height = h; const ctx = canvas.getContext('2d'); ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, canvas.width, canvas.height); ctx.drawImage(img, 0, 0, w, h); let q = CONFIG.IMAGE_QUALITY, dataUrl = canvas.toDataURL('image/jpeg', q); while (dataUrl.length > KB * 1024 && q > CONFIG.MIN_IMAGE_QUALITY) { q -= 0.05; dataUrl = canvas.toDataURL('image/jpeg', q); } return dataUrl; } catch (e) { return null; } }
     /* 🖼️ v2.7.1: encode SETIAP gambar TERPISAH resolusi tinggi — dulu digabung 1 canvas
        + di-scale barengan → tiap gambar cuma dapat sebagian resolusi → teks kecil buram */
-    async function imagesToBase64List(images) {
+    async function imagesToBase64List(images, kbPer) {
         const out = [];
         for (const imgData of images.slice(0, CONFIG.MAX_IMAGES)) {
             const img = await loadImage(imgData.src); if (!img) continue;
-            const d = imgElementToBase64(img); if (d) out.push(d);
+            const d = imgElementToBase64(img, kbPer); if (d) out.push(d);
         }
         return out;
     }
     /* 🖼️ v2.7.2: kumpulin SEMUA gambar buat dikirim ke AI — gambar soal + GAMBAR OPSI berlabel huruf */
     async function buildImageAttachments(content) {
         const atts = [];
-        const qImgs = await imagesToBase64List(content.images);
+        // 🖼️ v2.8.0: cap TOTAL gambar (Groq llama-4 max 5/request — dulu bisa 4 soal + 5 opsi = 9
+        //    → API 400 → soal GAGAL TOTAL). Prioritas: gambar soal min 2, opsi dipotong dr huruf akhir.
+        //    KB budget total → per-gambar di-scale, payload gak bengkak.
+        const qList = (content.images || []).slice(0, 3);
+        const oList = (content.optionImageSrcs || []).slice(0, 4);
+        let total = qList.length + oList.length;
+        while (total > CONFIG.MAX_TOTAL_ATTS && qList.length > 2) { qList.pop(); total--; }
+        while (total > CONFIG.MAX_TOTAL_ATTS && oList.length > 0) { const drop = oList.pop(); log('🖼️ gambar opsi ' + (drop.letter || '?').toUpperCase() + ' dipotong (limit ' + CONFIG.MAX_TOTAL_ATTS + ')'); total--; }
+        const kbPer = Math.max(450, Math.min(CONFIG.MAX_IMAGE_KB, Math.floor(CONFIG.ATTS_KB_BUDGET / Math.max(1, total))));
+        const qImgs = await imagesToBase64List(qList, kbPer);
         qImgs.forEach((d, i) => atts.push({ label: `Gambar soal #${i + 1}`, dataUrl: d }));
-        for (const oi of (content.optionImageSrcs || [])) {
+        for (const oi of oList) {
             if (!oi.src) continue;
-            const img = await loadImage(oi.src); if (!img) continue;
-            const d = imgElementToBase64(img); if (!d) continue;
+            const img = await loadImage(oi.src); if (!img) { log('🖼️ gagal load gambar opsi ' + oi.letter + ': ' + String(oi.src).slice(0, 90)); continue; }
+            const d = imgElementToBase64(img, kbPer); if (!d) continue;
             atts.push({ label: `GAMBAR OPSI ${oi.letter.toUpperCase()}`, dataUrl: d });
         }
+        if (qList.length || oList.length) log(`🖼️ gambar: ${qList.length} soal + ${oList.length} opsi → terkirim ${atts.length} (±${kbPer}KB/gambar)`);
         return atts;
     }
     async function combineImagesToBase64(images) {
@@ -905,12 +939,15 @@
          confidence dari kata "confidence" dulu baru angka
        ========================================================================= */
     function cleanOptText(s) { return String(s || '').replace(/^\s*([a-eA-E]\s*[\.\)\:\-]|[\(\[]?[a-eA-E][\)\.\]][\s]*)/, '').replace(/^\s*\d{1,2}\s*[\.\)\:]\s*/, '').trim(); }   // buang "a." / "(a)" / "1." di depan label
+    function bgImageOf(el) { try { const b = getComputedStyle(el).backgroundImage || ''; const m = b.match(/url\(["']?([^"')]+)["']?\)/); return m ? m[1] : ''; } catch (e) { return ''; } }   // 🖼️ v2.8.0: opsi bergambar via CSS background (gaya Quizizz) — dulu bocor total
     function buildPrompt(content) {
         const t = content.typeInfo; const hasImg = content.images.length > 0;
         let p = `You are an expert exam solver. Answer ACCURATELY based on your knowledge. If truly uncertain, still pick the MOST LIKELY option.\n\n`;
         if (hasImg) p += `⚠️ ${content.images.length} image(s) attached. READ THE IMAGES CAREFULLY first.\n\n`;
         p += `=== QUESTION TEXT ===\n${content.text || '(no text — see image)'}\n`;
-        p += `\n=== TIPS ===\n- Read ALL options first, eliminate the obviously wrong ones.\n- If the question contains "NOT", "kecuali", "except", "yang BUKAN", "salah" → choose the option that does NOT fit.\n- Beware of options that are true statements but do NOT answer the question.\n- Multiple choice: your answer letter MUST correspond to exactly ONE listed option. Re-check the mapping before answering.\n- Images are sent SEPARATELY at high resolution. Read ALL text and numbers in them carefully (zoom mentally into small labels) before answering.
+        p += `\n=== TIPS ===\n- Read ALL options first, eliminate the obviously wrong ones.\n- If the question contains "NOT", "kecuali", "except", "yang BUKAN", "salah" → choose the option that does NOT fit.\n- Beware of options that are true statements but do NOT answer the question.\n- Multiple choice: your answer letter MUST correspond to exactly ONE listed option. Re-check the mapping before answering.\n- Images are sent SEPARATELY at high resolution, each labeled: "Gambar soal #N" = question image, "GAMBAR OPSI X" = option image. Look at EVERY image completely before answering.
+- Read ALL text, numbers, axis labels, units, legends, map keys, and table cells in every image — zoom mentally into small labels and handwriting.
+- GRAPHS: identify the axes, their scale/units, and the plotted values. MAPS: read place labels, symbols, and the legend. TABLES: read row AND column headers before matching cells. DIAGRAMS/GEOMETRY: note side lengths, angles, and markings.
 - If an image is attached, base your answer on what is VISIBLE in the image, combined with the question text.
 - OPTIONS MAY BE IMAGES: option images are attached labeled "GAMBAR OPSI A", "GAMBAR OPSI B", ... IN ORDER. Compare them visually and answer with the LETTER of the correct one.`;
         const strictTail = `\n\n=== OUTPUT FORMAT (STRICT) ===\nLine 1: ONLY the answer (letter or exact choice text) — NOTHING else on this line\nLine 2: confidence as a number 0-100\nLine 3: one short reason\nRules: NO greeting, NO explanation before line 1, NO markdown (**, *, backticks), NO "Answer:" prefix. Start line 1 directly with the answer.\n`;

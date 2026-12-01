@@ -29,6 +29,15 @@
         const { id, url, opts } = e.data;
         try {
             const r = await fetch(url, opts);
+            if (opts && opts.binary) {   // 🖼️ v2.8.0: gambar → base64 (isolated world = imun CORS & CSP halaman)
+                const buf = await r.arrayBuffer();
+                const bytes = new Uint8Array(buf);
+                let bin = '';
+                const chunk = 0x8000;
+                for (let i = 0; i < bytes.length; i += chunk) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+                window.postMessage({ type: 'msb_fetch_result', id, status: r.status, b64: btoa(bin) }, '*');
+                return;
+            }
             const body = await r.text();
             window.postMessage({ type: 'msb_fetch_result', id, status: r.status, body }, '*');
         } catch (err) {
