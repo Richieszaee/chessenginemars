@@ -1,9 +1,8 @@
 /* ============================================================
-   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v2.5.3
+   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v2.5.4
    Content script world:MAIN. Key diisi lewat POPUP (chrome.storage
    → bridge.js → postMessage) — berlaku di semua situs.
-   v2.5.3: fix crash Quizizz/Wayground · AI pinter soal sekolah ID
-   (PPKn normatif, reasoning medium) · wayground.com.
+   v2.5.4: bola ikut masuk fullscreen (Quizizz/Wayground gak bikin bola ilang).
    ============================================================ */
 
 
@@ -21,6 +20,15 @@
     /* =========================================================================
        CONFIG — Backend utama = Gemini (key). Fallback = AI lokal Chrome.
        TANPA Puter.
+
+       CHANGELOG 2.5.4 (FIX BOLA ILANG PAS GAME QUIZIZZ/WAYGROUND MULAI):
+       - PENYEBAB: Quizizz/Wayground masuk MODE FULLSCREEN pas soal mulai muncul.
+         Di fullscreen, browser cuma render elemen yang di-fullscreen (root app-nya)
+         → bola yang nempel di <body> jadi GAK KELIHATAN (padahal ada di DOM).
+       - FIX: pas fullscreen aktif, bola otomatis DIPINDAH ke dalam elemen fullscreen
+         (ikut subtree yang dirender) → keliatan lagi di pojok. Keluar fullscreen →
+         balik ke <body>. Ditangani juga webkitFullscreenChanged (browser lama).
+       - Fallback 1.2s: kalau re-render React ngapus bola lagi, watchdog bangun ulang.
 
        CHANGELOG 2.5.3 (FIX CRASH QUIZIZZ/WAYGROUND "Oops! Something went wrong #pg-"):
        - PENYEBAB: clickOption ngirim KLIK DOBEL (el.click() + dispatch MouseEvent lagi)
@@ -1172,6 +1180,21 @@
         document.addEventListener('mouseup', specialClick, true);
         document.addEventListener('auxclick', specialClick, true);
         window.addEventListener('pageshow', () => setTimeout(ensureWidget, 100));
+        // 🖥️ FULLSCREEN FIX (v2.5.4): pas game Quizizz/Wayground mulai, app-nya fullscreen
+        //    → elemen di luar subtree fullscreen GAK dirender browser → bola "ilang".
+        //    Solusi: pindahin bola ke dalam elemen fullscreen, balikin pas keluar.
+        const fsReposition = () => {
+            const fs = document.fullscreenElement || document.webkitFullscreenElement || null;
+            const ball = document.getElementById('msb-container');
+            if (!ball) { setTimeout(ensureWidget, 150); setTimeout(fsReposition, 500); return; }   // kehapus saat transisi → bangun ulang lalu coba lagi
+            try {
+                if (fs && ball.parentElement !== fs && !fs.contains(ball)) fs.appendChild(ball);          // masuk fullscreen → ikut di dalam
+                else if (!fs && ball.parentElement !== document.body && document.body) document.body.appendChild(ball);   // keluar → balik ke body
+            } catch (e) {}
+            setTimeout(() => { const b = document.getElementById('msb-container'); if (fs && b && !fs.contains(b)) { try { fs.appendChild(b); } catch (e) {} } }, 1200);   // re-check: React kadang ngapus ulang
+        };
+        document.addEventListener('fullscreenchange', fsReposition);
+        document.addEventListener('webkitfullscreenchange', fsReposition);
         document.addEventListener('visibilitychange', () => { if (!document.hidden) setTimeout(ensureWidget, 100); });
         window.addEventListener('hashchange', () => setTimeout(ensureWidget, 100));
         window.addEventListener('popstate', () => { protectBall(); setTimeout(ensureWidget, 100); });   // Back/Forward via keyboard/spa juga diproteksi
