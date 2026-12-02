@@ -1,12 +1,11 @@
 /* ============================================================
-   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v2.8.3
+   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v2.8.4
    Content script world:MAIN. Key diisi lewat POPUP (chrome.storage
    → bridge.js → postMessage) — berlaku di semua situs.
-   v2.8.3 HIMPUNAN SMART: ekstraksi math SHARED utk soal & OPSI
-   (dulu opsi ber-MathJax kebaca kacau — SVG dihapus dulu → klik
-   salah huruf). MATH_RE + himpunan (∪ ∩ ⊆ {1,2,3}, n(A), irisan/
-   gabungan) → prompt sets + verifikasi silang wajib. Rentang
-   huruf opsi a-e → a-h (soal 6-8 opsi).
+   v2.8.4 MULTI-RECOVERY: instruksi "Pilih lebih dari satu jawaban."
+   di luar .qtext ditambahkan balik ke teks soal (hint hilang → soal
+   multi dianggap single → cuma 1 opsi nyantol). Soal multi WAJIB
+   verifikasi silang. MATH_RE + pertidaksamaan (tanda flip).
    ============================================================ */
 
 
@@ -491,7 +490,7 @@
         MIN_APPLY_SCORE: 60,
         MIN_AI_CONFIDENCE: 40,
         VERIFY_BELOW: 95,              // 👈 confidence di bawah ini → jawaban DIVERIFIKASI ulang sebelum diklik (v2.5.7: 90→95, hampir semua dicek)
-        MATH_RE: /√|²|³|⁴|\^|\\sqrt|\\frac|\\times|\\div|π|∫|persamaan|sederhanakan|bentuk\s+sederhana|hasil\s+dari|hitunglah|tentukan\s+nilai|nilainya|penyelesaian|pangkat|akar|integral|turunan|derivat|diskon|bunga|\d+\s*[\+×÷x*/]\s*\d+|∪|∩|⊆|⊂|∈|∉|\{\s*\d|himpunan|irisan|gabungan|kulumbuhan|banyak\s+anggota|n\s*\(\s*[A-Z]/i,  // 🧮 v2.8.3 + himpunan (∪ ∩ ⊆ {1,2,3}, n(A), irisan/gabungan) — tanpa minus: rentang tahun 1945-1998 gak boleh salah-picu: rentang tahun 1945-1998 gak boleh salah-picu) v2.8.1: deteksi soal MATH → prompt khusus + verifikasi silang WAJIB
+        MATH_RE: /√|²|³|⁴|\^|\\sqrt|\\frac|\\times|\\div|π|∫|persamaan|sederhanakan|bentuk\s+sederhana|hasil\s+dari|hitunglah|tentukan\s+nilai|nilainya|penyelesaian|pangkat|pertidaksamaan|ketidaksamaan|akar|integral|turunan|derivat|diskon|bunga|\d+\s*[\+×÷x*/]\s*\d+|∪|∩|⊆|⊂|∈|∉|\{\s*\d|himpunan|irisan|gabungan|kulumbuhan|banyak\s+anggota|n\s*\(\s*[A-Z]/i,  // 🧮 v2.8.3 + himpunan (∪ ∩ ⊆ {1,2,3}, n(A), irisan/gabungan) — tanpa minus: rentang tahun 1945-1998 gak boleh salah-picu: rentang tahun 1945-1998 gak boleh salah-picu) v2.8.1: deteksi soal MATH → prompt khusus + verifikasi silang WAJIB
         GEMINI_QUALITY_FIRST: true,    // 🧠 v2.6.0: true = Gemini FLASH PENUH dulu (paling pintar, ~20/hari → auto turun ke flash-lite → Groq). false = hemat (flash-lite dulu)
         AI_MODE: 'groq',               // 🎛️ v2.6.2: DEFAULT 'groq' (Kayak versi lama: Groq dulu) — fallback pinter: Flash → Gemma 27B → lite. Bisa ganti di popup: quality/gemma/fast/groq
 
@@ -504,8 +503,8 @@
 
     /* CACHE VERSIONING: ganti logika jawaban = naikin ini → cache lama auto-dibuang
        (jawaban lama yang salah gak kepake lagi). Harus ikut versi script. */
-    const CACHE_VER = 'msb-v2.8.3';   // 🗑️ prompt MCQ/vision berubah → semua ditanya ulang
-    const SCRIPT_VER = '2.8.3';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
+    const CACHE_VER = 'msb-v2.8.4';   // 🗑️ prompt MCQ/vision berubah → semua ditanya ulang
+    const SCRIPT_VER = '2.8.4';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
 
     /* =========================================================================
        KUOTA / KEY STATE (MODE UNLIMITED)
@@ -599,6 +598,19 @@
     /* 🎓 v2.8.2: buang SAMPAH UI Moodle dari teks soal — "Pertanyaan 1", "Belum dijawab",
        "Poin maksimum: 1,00", "Tandai soal", "Pilih satu", dsb. Dulu ini ikut dikirim ke AI
        → AI baca sampah → jawaban ngawur. Frasa instruksi soal gak disentuh. */
+    /* 🩹 v2.8.4: instruksi MULTI-JAWABAN ("Pilih lebih dari satu jawaban.") sering ada DI LUAR
+       .qtext (Moodle render terpisah) — teks soal bersih v2.8.2 kehilangan hint-nya → soal multi
+       dianggap single → AI jawab 1 huruf → cuma 1 opsi nyantol (dulu "bisa" karena teks diambil
+       kasar, sampah ikut = hint ikut). Hint dari root penuh DITAMBAHKAN BALIK ke teks soal. */
+    function augmentMultiHint(text, root) {
+        try {
+            if (!text || CONFIG.MULTI_HINT.test(text)) return text;
+            const raw = (root && root.innerText) || '';
+            const line = raw.split('\n').map(l => l.trim()).find(l => l && l.length < 140 && CONFIG.MULTI_HINT.test(l));
+            if (line) { log('🩹 hint multi dari root ditambahkan:', line); return cleanText(text + ' ' + line); }
+        } catch (e) {}
+        return text;
+    }
     function cleanMoodleNoise(t) {
         return (t || '').replace(/\b(pertanyaan\s+\d+\b|soal\s+\d+\s+dari\s+\d+|belum\s+dijawab|dijawab\s+(benar|salah|sebagian)|belum\s+dipromo?ti|belum\s+dicoba|jawaban\s+anda\s+(benar|salah)|out\s+of\s+[\d.,]+|tandai\s+soal|poin\s+maksimum\s*[:\-]?\s*[\d.,]+|poin\s+\d+|bagian\s+ini|pilih\s+satu\b|pilih\s+semua\s+yang\s+benar\s+dengan\s+menandai|kata\s+kunci|status\s*[:\-]\s*\w+|umpan\s+balik|clear\s+my\s+choice|not\s+yet\s+answered|mark\s+question|question\s+\d+\b)/gi, '').replace(/\s{2,}/g, ' ').trim();
     }
@@ -733,7 +745,7 @@
     }
     function getQuestionText(root) {
         const site = matchSite();
-        if (site && site.questionTextSel) { const t = q(site.questionTextSel, root); const tt = t ? cleanText(t.innerText) : ''; if (tt) return tt; }   // 🩹 v2.8.2: qtext KOSONG → jangan balikin '' — lanjut ke jalur generik
+        if (site && site.questionTextSel) { const t = q(site.questionTextSel, root); const tt = t ? cleanText(t.innerText) : ''; if (tt) return augmentMultiHint(tt, root); }   // 🩹 v2.8.2: qtext KOSONG → jangan balikin '' — lanjut ke jalur generik
         // 📖 SOAL PANJANG (v2.5.2): ambil TEKS PENUH root dulu (minus opsi/input/icon) —
         //    dulu loop kandidat berhenti di paragraf pertama → AI cuma nerima pembuka doang → ngawur.
         const clone = root.cloneNode(true);
@@ -742,9 +754,9 @@
         // 🎓 v2.8.2: root punya .qtext (struktur Moodle, profil belum kena) → pakai LANGSUNG.
         //    Dulu teks = seluruh .que termasuk "Belum dijawab / Tandai soal / Pilih satu" → AI baca sampah → ngawur.
         const qtEl = q('.qtext', root) || qa('[class*="qtext" i]', root)[0];
-        if (qtEl) { const qt = cleanText(qtEl.innerText); if (qt.length > 5) return qt; }
+        if (qtEl) { const qt = cleanText(qtEl.innerText); if (qt.length > 5) return augmentMultiHint(qt, root); }
         const full = cleanMoodleNoise(cleanText(clone.innerText));
-        if (full.length > 5) return full;
+        if (full.length > 5) return augmentMultiHint(full, root);
         const cands = qa('[class*="question-text" i],[class*="questionText" i],[class*="prompt" i],[class*="stem" i],[class*="qtext" i],h1,h2,h3,h4,p,[role="heading"]', root);
         for (const c of cands) { const txt = cleanText(c.innerText); if (txt.length > 5) return txt; }
         return '';
@@ -1414,10 +1426,11 @@
         const maybeVerify = async (c, r) => {
             if (!r || !r.answer) return r;
             const mathQ = CONFIG.MATH_RE.test((c && c.text) || '');
-            if (!mathQ && (r.confidence || 50) >= CONFIG.VERIFY_BELOW) return r;   // 🧮 v2.8.1: soal MATH selalu dicek ulang — dulu jawaban confident tapi salah (3√2×√6 → "6") lolos tanpa verifikasi
+            const multiQ = !!(c && c.typeInfo && (c.typeInfo.type === 'checkbox' || c.typeInfo.multi));   // 🩹 v2.8.4: multi-jawaban = rawan "AI jawab 1 huruf padahal banyak yang benar" → wajib dicek
+            if (!mathQ && !multiQ && (r.confidence || 50) >= CONFIG.VERIFY_BELOW) return r;   // 🧮 v2.8.1: soal MATH selalu dicek ulang — dulu jawaban confident tapi salah (3√2×√6 → "6") lolos tanpa verifikasi
             if (state.aiCallCount >= CONFIG.MAX_AI_CALLS) return r;
             const vc = { ...c, __verify: r.answer };
-            log(mathQ ? `🧮 Soal math — verifikasi silang WAJIB: cek ulang jawaban "${r.answer}"` : `🔍 Verifikasi (confidence ${r.confidence} < ${CONFIG.VERIFY_BELOW}): cek ulang jawaban "${r.answer}"`);
+            log(mathQ ? `🧮 Soal math — verifikasi silang WAJIB: cek ulang jawaban "${r.answer}"` : multiQ ? `☑️ Soal multi-jawaban — verifikasi silang: cek ulang jawaban "${r.answer}"` : `🔍 Verifikasi (confidence ${r.confidence} < ${CONFIG.VERIFY_BELOW}): cek ulang jawaban "${r.answer}"`);
             // 🔀 VERIFIKASI SILANG (v2.7.0): pakai keluarga model BERBEDA dari yang menjawab
             const fromGroq = r.model && /llama|groq|qwen|compound/i.test(r.model);
             const v = fromGroq ? (await tryGemini(vc) || await tryGroq(vc) || await tryCerebras(vc) || await tryGithub(vc))
