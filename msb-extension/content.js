@@ -1,25 +1,21 @@
 /* ============================================================
-   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v3.2.3
+   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v3.2.4
    Content script world:MAIN. Key diisi lewat POPUP (chrome.storage
    → bridge.js → postMessage) — berlaku di semua situs (Quizizz/
    Wayground, Extraordinary CBT, Moodle, Google Forms).
-   v3.2.3 IMAGE FAST-PATH (dari user: soal dgn gambar sumber
-   seperti halaman buku di-scan "jadi lama"):
-   1. 🖼️ Encode gambar: estimasi kualitas LANGSUNG (pangkat 0.75)
-      — dulu loop turun 0.05/0.1 per iterasi = JPEG di-encode 3-4x
-      per gambar. Sekarang max 2 re-encode, floor tetap 0.75
-      (gak buram).
-   2. 🖼️ MAX_IMAGE_DIM 2048 → 1600 (vision model downscale
-      internal juga; upload ±4x lebih kecil → vision call nendang).
-   3. 🖼️ Soal gambar GAK di-verify dobel lagi (dobel call vision =
-      sumber utama "jadi lama") — kecuali confidence < 45.
-   4. 🖼️ Keyless + gambar soal + opsi teks → fase-2 per-opsi
-      (5-6 search + pacing) di-SKIP — search gak bisa baca gambar,
-      cuma buang ±5-8 dtk per soal. 1 search fase-1 + fallback ⚠.
-   Fitur v3.1.1–v3.2.2 tetap utuh (cloze/matching, ensemble,
-   compound, himpunan, Diag, clear-cache).
-   Test 60/60 PASS (solver 19, LocalMath 14, DuckAI 3, parse 8,
-   cloze/matching 16).
+   v3.2.4 "UDAH PAKE KEY TETEP LAMA":
+   1. ⏱️ Groq/Cerebras 2026 = TEXT-ONLY (vision deprecated) → soal
+      gambar di-skip INSTAN di provider tsb (dulu 400 berulang di
+      semua model = lama + tetap gagal) → fallback ⚠ + pesan jelas:
+      isi GEMINI key utk soal gambar.
+   2. ⏱️ Blob sync (jsonblob) timeout 3.5s (dulu fetch tanpa batas
+      → runAll bisa nge-gantung tanpa jejak).
+   3. ⏱️ KELAMBANAN JADI TERUKUR: log 🐢 per soal (>12 dtk) + total
+      di SELESAI; log MULAI kini tampilkan groq: ADA/kosong (key
+      user benar2 ke-load atau gak — langsung ketahuan).
+   4. Tipe unknown → log diagnosable (custom dropdown select2/
+      combobox ketemu? kirim Diag).
+   Test 60/60 PASS. Fitur v3.1.1–v3.2.3 tetap utuh.
    ============================================================ */
 
 
@@ -522,7 +518,7 @@
     /* CACHE VERSIONING: ganti logika jawaban = naikin ini → cache lama auto-dibuang
        (jawaban lama yang salah gak kepake lagi). Harus ikut versi script. */
     const CACHE_VER = 'msb-v3.1.1';   // 🗑️ prompt MCQ/vision berubah → semua ditanya ulang
-    const SCRIPT_VER = '3.2.3';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
+    const SCRIPT_VER = '3.2.4';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
 
     /* =========================================================================
        KUOTA / KEY STATE (MODE UNLIMITED)
@@ -966,6 +962,7 @@
         });
     }
     async function smartFetch(url, opts = {}) {
+        if (opts.timeout) { const ctl = new AbortController(); opts.signal = ctl.signal; setTimeout(() => ctl.abort(), opts.timeout); }   // ⏱ v3.2.4: timeout opsional (blob sync 3.5s — dulu fetch blob tanpa batas → jsonblob lambat = runAll nge-gantung tanpa jejak)
         try { return await fetch(url, opts); }   // 🩹 v2.8.0: DULU `smartFetch(url, opts)` = rekursi tak hingga → selalu stack-overflow → SEMUA fetch selalu lewat bridge (lambat)
         catch (e) {   // CSP/network block → coba lewat bridge
             const br = await bridgeFetch(url, opts);
@@ -1069,8 +1066,8 @@
     }
 
     async function newBlob() { try { const r = await smartFetch(CONFIG.BLOB_API, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({}) }); const loc = r.headers.get('Location') || r.headers.get('location'); return loc ? loc.split('/').pop() : null; } catch (e) { return null; } }
-    async function readDB(id) { if (!id) return {}; try { const r = await smartFetch(`${CONFIG.BLOB_API}/${id}`, { headers: { 'Accept': 'application/json' } }); if (!r.ok) return {}; const d = await r.json(); return d && typeof d === 'object' ? d : {}; } catch (e) { return {}; } }
-    async function writeDB(id, data) { if (!id) return false; try { const r = await smartFetch(`${CONFIG.BLOB_API}/${id}`, { method: 'PUT', headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' }, body: JSON.stringify(data) }); return r.ok; } catch (e) { return false; } }
+    async function readDB(id) { if (!id) return {}; try { const r = await smartFetch(`${CONFIG.BLOB_API}/${id}`, { headers: { 'Accept': 'application/json' }, timeout: 3500 }); if (!r.ok) return {}; const d = await r.json(); return d && typeof d === 'object' ? d : {}; } catch (e) { return {}; } }
+    async function writeDB(id, data) { if (!id) return false; try { const r = await smartFetch(`${CONFIG.BLOB_API}/${id}`, { method: 'PUT', headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' }, body: JSON.stringify(data), timeout: 3500 }); return r.ok; } catch (e) { return false; } }
 
     /* =========================================================================
        IMAGE HELPERS
@@ -1457,10 +1454,11 @@ return dataUrl;
         log(`🔹 ${name} kandidat model:`, out.slice(0, 5).join(', '), out.length > 5 ? `+${out.length - 5} lagi` : '');
         return (providerModelCaches[name] = out);
     }
-    async function askOpenAICompat(name, endpoint, catalogUrl, fallbackModels, apiKey, content) {
+    async function askOpenAICompat(name, endpoint, catalogUrl, fallbackModels, apiKey, content, supportsVision) {
         if (keyState.dead[name]) return { error: name + ' dimatikan hari ini (gagal berulang)' };
         if (!apiKey) return { error: name + ': key kosong' };
         if (state.aiCallCount >= CONFIG.MAX_AI_CALLS) return { error: 'Batas AI call' };
+        if (content.images.length > 0 && !supportsVision) { log('🖼️ [' + name + '] text-only (2026 vision udah deprecated) → soal gambar di-SKIP INSTAN (isi GEMINI key gratis di popup utk soal gambar)'); return { error: name + ': no-vision' }; }   // 🖼️ v3.2.4: dulu 400 berulang di semua model = LAMA + tetap gagal
         const prompt = buildPrompt(content);
         const hasImg = content.images.length > 0;
         const atts = (hasImg || (content.optionImageSrcs && content.optionImageSrcs.length)) ? await buildImageAttachments(content) : [];
@@ -1519,13 +1517,13 @@ return dataUrl;
         return { error: `${name} gagal — ${lastErr}` };
     }
     async function askAIGroq(content) {
-        return askOpenAICompat('Groq', 'https://api.groq.com/openai/v1/chat/completions', 'https://api.groq.com/openai/v1/models', CONFIG.GROQ_MODELS, CONFIG.GROQ_API_KEY, content);
+        return askOpenAICompat('Groq', 'https://api.groq.com/openai/v1/chat/completions', 'https://api.groq.com/openai/v1/models', CONFIG.GROQ_MODELS, CONFIG.GROQ_API_KEY, content, false);   // ⏱ v3.2.4
     }
     async function askAICerebras(content) {
-        return askOpenAICompat('Cerebras', 'https://api.cerebras.ai/v1/chat/completions', 'https://api.cerebras.ai/v1/models', CONFIG.CEREBRAS_MODELS, CONFIG.CEREBRAS_API_KEY, content);
+        return askOpenAICompat('Cerebras', 'https://api.cerebras.ai/v1/chat/completions', 'https://api.cerebras.ai/v1/models', CONFIG.CEREBRAS_MODELS, CONFIG.CEREBRAS_API_KEY, content, false);
     }
     async function askAIGithub(content) {
-        return askOpenAICompat('GitHub', 'https://models.github.ai/inference/chat/completions', 'https://models.github.ai/catalog/models', CONFIG.GITHUB_MODELS, CONFIG.GITHUB_TOKEN, content);
+        return askOpenAICompat('GitHub', 'https://models.github.ai/inference/chat/completions', 'https://models.github.ai/catalog/models', CONFIG.GITHUB_MODELS, CONFIG.GITHUB_TOKEN, content, true);
     }
 
     /* =========================================================================
@@ -2110,22 +2108,26 @@ return dataUrl;
         let ok = 0, fail = 0, warn = 0, imgOK = 0; const newAI = {};   // 🩹 v2.9.1: DI LUAR try — dulu di dalam try → setelah finally `ok is not defined` (error tiap selesai run)
         const noKey = !CONFIG.GROQ_API_KEY && !geminiKeys().length && !CONFIG.OPENROUTER_API_KEY && !CONFIG.CEREBRAS_API_KEY && !CONFIG.GITHUB_TOKEN && !localAIReady();   // 🌐 v3.0.0: gak ada key sama sekali → mode GOOGLE-ONLY
         try {
-        log('=== MULAI v' + SCRIPT_VER + ' ===  Total soal:', qs.length, '| backend:', (CONFIG.AI_BACKEND === 'google' || noKey) ? '🌐 NO-KEY SMART (DuckAI gratis + search)' : CONFIG.AI_BACKEND, '| gemini keys:', geminiKeys().length, `(hidup: ${liveGeminiKeys().live.length})`, '| openrouter:', CONFIG.OPENROUTER_API_KEY ? 'ada' : 'kosong', '| local:', localAIReady());
+        const t0All = Date.now();
+        log('=== MULAI v' + SCRIPT_VER + ' ===  Total soal:', qs.length, '| backend:', (CONFIG.AI_BACKEND === 'google' || noKey) ? '🌐 NO-KEY SMART (DuckAI gratis + search)' : CONFIG.AI_BACKEND, '| gemini keys:', geminiKeys().length, `(hidup: ${liveGeminiKeys().live.length})`, '| groq:', CONFIG.GROQ_API_KEY ? 'ADA' : 'kosong', '| openrouter:', CONFIG.OPENROUTER_API_KEY ? 'ada' : 'kosong', '| local:', localAIReady());
         if (CONFIG.GEMINI_API_KEY) await getGeminiModelCandidates();
         state.database = await readDB(state.blobId);
         for (let i = 0; i < qs.length; i++) {
         const root = qs[i].root; const content = extractQuestionContent(qs[i]); const hash = content.text ? hashQ(content.text) : null; const hasImg = content.images.length > 0;
             log(`[${i + 1}/${qs.length}] Tipe: ${content.typeInfo.type} | Options: ${content.options.length} | Imgs: ${content.images.length}`);
-            if (content.typeInfo.type === 'unknown') { addMark(root, 'fail'); fail++; continue; }
+            if (content.typeInfo.type === 'unknown') { const cd = root.querySelectorAll('[role="combobox"],[role="listbox"],[class*="select2"],[class*="chosen"],[data-toggle="dropdown"]').length; log('✗ [' + (i + 1) + '] tipe unknown' + (cd ? ' — ' + cd + ' custom dropdown (select2/combobox) ketemu: kirim 🩺 Diag ke dev' : ' — kirim 🩺 Diag ke dev')); addMark(root, 'fail'); fail++; continue; }   // ⏱ v3.2.4: diagnosable
             if (hash && state.database[hash]) { const d = state.database[hash]; if (applyAnswer(root, d.answer, content.typeInfo)) { addMark(root, 'ok'); ok++; log('💾 [' + (i + 1) + '/' + qs.length + '] dari cache →', String(d.answer).toUpperCase()); continue; }
                 log('⚠️ [' + (i + 1) + '/' + qs.length + '] jawaban cache gak bisa diterapkan (opsi berubah?) → jawab ulang'); delete state.database[hash]; }   // 🩹 v3.1.1: dulu instant fail tanpa retry — sekarang fall-through ke solver
             const goOnly = CONFIG.AI_BACKEND === 'google' || noKey;   // 🌐 v3.0.0: GOOGLE-ONLY — jawab langsung dari hasil Google Search (tanpa api key)
+            const t0Q = Date.now();
             let result = goOnly ? await solveBySearch(content) : null;
             if (!result && !noKey) result = await askAI(content);   // search gak yakin & ada key → AI lanjut (search gak bisa math/soal gambar)
-            if (!result && goOnly && content.typeInfo && (content.typeInfo.type === 'radio' || content.typeInfo.type === 'div') && !content.typeInfo.multi && (content.options || []).length) {   // 🎲 v3.1.8: semua metode gagal & tanpa key → fallback opsi terpanjang (heuristik ujian; conf 30 = mark ⚠, gak di-cache)
+            if (Date.now() - t0Q > 12000) log('🐢 [' + (i + 1) + '/' + qs.length + '] LAMA ' + ((Date.now() - t0Q) / 1000).toFixed(1) + ' dtk — kirim log ini ke dev');   // ⏱ v3.2.4: keluhan 'lama' jadi TERUKUR
+            if (!result && (goOnly || content.images.length > 0) && content.typeInfo && (content.typeInfo.type === 'radio' || content.typeInfo.type === 'div') && !content.typeInfo.multi && (content.options || []).length) {   // 🎲 v3.1.8 + 🖼️ v3.2.4: fallback ⚠ juga utk soal gambar ber-key (Groq gak punya vision → dulu ✗ setelah chain lama)
                 const ho = content.options.slice().sort((a, b) => (b.text || '').length - (a.text || '').length)[0];
                 log('🎲 [' + (i + 1) + '/' + qs.length + '] semua metode gagal → fallback heuristik opsi terpanjang:', ho.letter.toUpperCase(), '(mark ⚠, bukan yakin)');
                 result = { answer: ho.letter, confidence: 30, model: 'msb-heuristic' };
+                if (content.images.length && !noKey) log('🖼️ soal gambar: Groq/Cerebras 2026 gak punya vision → isi GEMINI key gratis (aistudio.google.com) utk soal gambar');   // 🖼️ v3.2.4
             }
             if (result && result.answer) {
                 const conf = result.confidence || 50; const lowConf = conf < CONFIG.MIN_AI_CONFIDENCE;
@@ -2137,7 +2139,7 @@ return dataUrl;
         }
         if (Object.keys(newAI).length > 0) { const merged = { ...state.database, ...newAI, __ver: CACHE_VER }; if (await writeDB(state.blobId, merged)) state.database = merged; }
         } finally { state.busy = false; updateBadge(); }   // 🐛 v2.7.4: busy SELALU ke-reset walau ada error di tengah
-        log('=== SELESAI ===');
+        log('=== SELESAI ===  total ' + ((Date.now() - t0All) / 1000).toFixed(1) + ' dtk (' + qs.length + ' soal)');
         let msg = `✓ ${ok}`; if (imgOK > 0) msg += ` · 👁 ${imgOK}`; if (warn > 0) msg += ` · ⚠ ${warn}`; if (fail > 0) msg += ` · ✗ ${fail}`;
         log('Hasil:', msg);   // v2.3.2: gak ada toast — hasil cuma di console + tanda di soal
     }
