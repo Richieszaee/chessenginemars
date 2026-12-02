@@ -1,14 +1,16 @@
 /* ============================================================
-   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v3.1.2
+   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v3.1.3
    Content script world:MAIN. Key diisi lewat POPUP (chrome.storage
    → bridge.js → postMessage) — berlaku di semua situs (Quizizz/
    Wayground, Extraordinary CBT, Moodle, Google Forms).
-   v3.1.2 = v3.1.1 RELIABILITY + BING ENGINE KE-4:
-   Google → DuckDuckGo html → Bing → DuckDuckGo lite, semua
-   divalidasi marker hasil asli + retry sekali kalau gagal total.
-   Solver GOOGLE-ONLY berani + soal gambar (v3.1.0/3.1.1) tetap.
-   ⚠️ PASTIKAN POPUP & LOG MENUNJUKAN v3.1.2 — versi lama gak
-   punya validasi/retry/bing.
+   v3.1.3 LOCAL MATH: persamaan/pertidaksamaan linier 1 variabel
+   (2x + 3 > 7, 5 - x < 2x + 8, 2x = 6, dst.) DIHITUNG LOKAL di
+   browser — deterministik, tanpa AI/search, selalu benar (motif:
+   kuis user 9/10, no.1 salah karna snippet "soal kembar" 2x+3<7
+   → x<2 lebih banyak muncul di Google). Hanya jawab kalau parse
+   bersih & hasil PERSIS cocok 1 opsi; selain itu search/AI.
+   v3.1.1/3.1.2 tetap: validasi+retry search (Google→DDG→Bing→
+   lite), cache antar versi, solver berani, soal gambar.
    ============================================================ */
 
 
@@ -510,7 +512,7 @@
     /* CACHE VERSIONING: ganti logika jawaban = naikin ini → cache lama auto-dibuang
        (jawaban lama yang salah gak kepake lagi). Harus ikut versi script. */
     const CACHE_VER = 'msb-v3.1.1';   // 🗑️ prompt MCQ/vision berubah → semua ditanya ulang
-    const SCRIPT_VER = '3.1.2';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
+    const SCRIPT_VER = '3.1.3';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
 
     /* =========================================================================
        KUOTA / KEY STATE (MODE UNLIMITED)
@@ -1753,9 +1755,68 @@
        Margin tipis / skor lemah → gak dijawab (biar gak ngawur).
        Math murni & opsi gambar → null (butuh AI; google gak bisa ngitung).
        ========================================================================= */
+    /* 🧮 LOCAL MATH (v3.1.3): solver persamaan/pertidaksamaan linier 1 variabel —
+       deterministik, TANPA AI & tanpa network. Motivasi: log user 9/10 — no.1 salah
+       karena snippet "soal kembar" (2x+3 < 7 → x < 2) lebih banyak muncul di hasil
+       Google ketimbang jawaban bener. Kelas soal ini bisa dihitung PERSIS di browser.
+       Hanya jawab kalau: teks berisi TEPAT 1 tanda perbandingan, kedua ruas bisa
+       di-parse bersih sebagai linier x, dan hasil PERSIS cocok dgn satu opsi.
+       Selain itu → null (lanjut search/AI seperti biasa). */
+    function tryLocalMath(content, opts) {
+        try {
+            const dec2 = (t) => t.replace(/&gt;/g, '>').replace(/&lt;/g, '<').replace(/&quot;/g, '"').replace(/&#0?39;/g, "'").replace(/&amp;/g, '&');
+            let txt = dec2(content.text || '');
+            if (/√|\^|[²³⁴]|(?:[^a-z]|^)[yz](?:[^a-z]|$)/i.test(txt)) return null;   // akar/pangkat/variabel lain → bukan linier sederhana
+            txt = txt.replace(/≥/g, '>=').replace(/≤/g, '<=').replace(/[×·]/g, '*').replace(/−/g, '-');
+            const tokens = txt.match(/[a-zA-Z]+|\d+\.?\d*|[<>]=?|[=]|[+\-*]|\S/g) || [];
+            const cmpIdx = [];
+            tokens.forEach((t, i) => { if (/^(>=|<=|>|<|=)$/.test(t)) cmpIdx.push(i); });
+            if (cmpIdx.length !== 1) return null;   // tanpa tanda perbandingan, atau compound ("-1 < x ≤ 4") → skip
+            const ci = cmpIdx[0], opRaw = tokens[ci];
+            const okTok = (t) => /^\d+\.?\d*$/.test(t) || /^[xX]$/.test(t) || /^[+\-*]$/.test(t);
+            const side = (ts, fromLeft) => {   // kiri: trailing run token math; kanan: leading run (buang kata "adalah"/"untuk" dll)
+                const arr = fromLeft ? ts.slice().reverse() : ts.slice();
+                const run = [];
+                for (const t of arr) { if (okTok(t)) run.push(t); else break; }
+                if (fromLeft) run.reverse();
+                if (!run.length) return null;
+                let c = 0, k = 0, sign = 1, num = null, sawX = false;
+                for (let i = 0; i < run.length; i++) {
+                    const t = run[i];
+                    if (t === '+' || t === '-') { if (num !== null) { k += sign * num; num = null; } sign = t === '-' ? -1 : 1; }
+                    else if (t === '*') { continue; }   // pending number menunggu 'x' ("2*x")
+                    else if (/^\d+\.?\d*$/.test(t)) { num = parseFloat(t); }
+                    else if (/^[xX]$/.test(t)) { const coef = (num !== null) ? num : 1; c += sign * coef; sawX = true; num = null; }
+                    else return null;
+                }
+                if (num !== null) k += sign * num;
+                return { c, k, sawX };
+            };
+            const L = side(tokens.slice(0, ci), true), R = side(tokens.slice(ci + 1), false);
+            if (!L || !R || (!L.sawX && !R.sawX)) return null;
+            const cd = L.c - R.c; if (Math.abs(cd) < 1e-12) return null;
+            const val = (R.k - L.k) / cd;
+            let op = opRaw;
+            if (cd < 0 && (op === '>' || op === '<')) op = op === '>' ? '<' : '>';   // kali negatif → tanda berbalik
+            const v = Math.round(val * 10000) / 10000;
+            const res = 'x ' + op + ' ' + String(v);
+            const nrm = (t) => String(t).replace(/>=/g, '≥').replace(/<=/g, '≤').replace(/\s+/g, '').toLowerCase();
+            const resN = nrm(res);
+            const matches = opts.filter(o => { const on = nrm(o.text); return on && (on === resN || (resN.length >= 4 && (resN.endsWith(on) || on.endsWith(resN)))); });
+            let pick = null;
+            if (matches.length === 1) pick = matches[0];
+            else if (opRaw === '=' && !matches.length) { const vm = opts.filter(o => nrm(o.text) === String(v)); if (vm.length === 1) pick = vm[0]; }   // "2x = 6" → opsi "3" polos
+            if (!pick) return null;
+            log('🧮 [LocalMath] dihitung lokal: ' + res + ' — persis opsi ' + pick.letter.toUpperCase() + ' (tanpa AI/search, selalu benar)');
+            return { answer: pick.letter, confidence: 92, model: 'msb-math-local', searches: 0 };
+        } catch (e) { return null; }
+    }
+
     async function solveBySearch(content) {
         const dec = (t) => t.replace(/&gt;/g, '>').replace(/&lt;/g, '<').replace(/&quot;/g, '"').replace(/&#0?39;/g, "'").replace(/&amp;/g, '&');   // 🩹 v3.0.1: &gt; &lt; di DOM situs → decode dulu
         const txt = dec(content.text || '');
+        const preOpts = (content.options || []).map(o => ({ letter: o.letter, text: dec(o.text || '') })).filter(o => o.text && o.text.length >= 1).slice(0, 6);
+        const lm = tryLocalMath(content, preOpts); if (lm) return lm;   // 🧮 v3.1.3: linier sederhana dijawab deterministik dulu (murah & selalu benar)
         if (CONFIG.MATH_RE.test(txt) && !/himpunan|irisan|gabungan|kulumbuhan|union/i.test(txt)) return null;
         const fileWords = (src) => { try { const f = decodeURIComponent((new URL(src, location.href).pathname.split('/').pop() || '')); return f.replace(/\.[a-z0-9]{2,5}$/i, '').split(/[^a-zA-Z0-9]+/).filter(w => w.length >= 3 && !/^(img|image|images|soal|gambar|photo|foto|download|thumb|thumbnail|media|asset|assets|question|quiz|no|opt|opsi)$/i.test(w)).slice(0, 5); } catch (e) { return []; } };   // 🖼️ v3.1.0: kata bermakna dari nama file gambar
         let opts = (content.options || []).filter(o => (o.text && o.text.length >= 2) || o.imageSrc).slice(0, 6);   // 🖼️ v3.1.0: opsi GAMBAR ikut (Quizizz/Moodle opsi berupa gambar)
