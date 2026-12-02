@@ -1,21 +1,23 @@
 /* ============================================================
-   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v3.2.4
+   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v3.2.5
    Content script world:MAIN. Key diisi lewat POPUP (chrome.storage
    → bridge.js → postMessage) — berlaku di semua situs (Quizizz/
    Wayground, Extraordinary CBT, Moodle, Google Forms).
-   v3.2.4 "UDAH PAKE KEY TETEP LAMA":
-   1. ⏱️ Groq/Cerebras 2026 = TEXT-ONLY (vision deprecated) → soal
-      gambar di-skip INSTAN di provider tsb (dulu 400 berulang di
-      semua model = lama + tetap gagal) → fallback ⚠ + pesan jelas:
-      isi GEMINI key utk soal gambar.
-   2. ⏱️ Blob sync (jsonblob) timeout 3.5s (dulu fetch tanpa batas
-      → runAll bisa nge-gantung tanpa jejak).
-   3. ⏱️ KELAMBANAN JADI TERUKUR: log 🐢 per soal (>12 dtk) + total
-      di SELESAI; log MULAI kini tampilkan groq: ADA/kosong (key
-      user benar2 ke-load atau gak — langsung ketahuan).
-   4. Tipe unknown → log diagnosable (custom dropdown select2/
-      combobox ketemu? kirim Diag).
-   Test 60/60 PASS. Fitur v3.1.1–v3.2.3 tetap utuh.
+   v3.2.5 FREE-AI 2026 (dari user: "pake key lama, tanpa key
+   ngawur, ganti AI browser selain duck — cari!"):
+   1. 🤖 Riset: DUCK.AI GANTI ROSTER — model lama kita (Llama-3.3-
+      70B, Mistral-24B-2501, gpt-4o-mini) SUDAH MATI → request
+      gagal terus = keyless tinggal search = 'ngawur'. Roster baru
+      (dicek Nov 2026): gpt-6-luna, claude-haiku-5-5, gpt-5.4-mini,
+      tinfoil/gpt-oss-120b, mistral-small-2603, tinfoil/gemma4-31b.
+   2. 🟢 Pollinations (text.pollinations.ai) hidup lagi buat tier
+      free 2026 → AI GRATIS #2 tanpa key: kalau duck gagal/cooldown
+      → Pollinations nyambung (ensemble tetap jalan). 402 kini per-
+      MODEL (dulu sekali 402 = seluruh Pollinations mati seharian).
+   3. ⏱️ (v3.2.4) Groq/Cerebras = text-only 2026 → soal gambar
+      skip instan + fallback ⚠; blob timeout 3.5s; kelambanan
+      terukur (🐢 + total SELESAI). → key = CEPAT buat soal teks.
+   Test 61/61 PASS. Fitur v3.1.1–v3.2.4 tetap utuh.
    ============================================================ */
 
 
@@ -476,7 +478,7 @@
         /* ---- Backend gratis pengganti Pollinations (semua OpenAI-compatible, key GRATIS) ---- */
         GROQ_API_KEY: '',              // ⭐ UTAMA: GRATIS https://console.groq.com/keys — gpt-oss-120b: 1.000 req/hari, 30/menit, tanpa kartu
         GROQ_MODELS: ['qwen/qwen3.8-27b', 'llama-3.3-70b-versatile', 'kimi-k2-instruct', 'meta-llama/llama-4-maverick-17b-128e-instruct', 'meta-llama/llama-4-scout-17b-16e-instruct', 'deepseek-r1-distill-llama-70b', 'qwen/qwen3-32b', 'groq/compound-mini'],   // 🧠 v3.1.5: Groq shutdown llama-3.3 (16/8/26), llama-4 & qwen3-32b (17/7/26), compound-mini (21/9/26) — yg tersisa gratis: qwen3.8-27b (gpt-oss DILARANG user); model lama dibiarkan — 404 auto-blacklist v2.9.1
-        DUCKAI_MODELS: ['meta-llama/Llama-3.3-70B-Instruct-Turbo', 'mistralai/Mistral-Small-24B-Instruct-2501', 'gpt-4o-mini'],   // 🤖 v3.2.1: terPINTAR dulu (70B) — gpt-4o-mini kecil sering salah nalar (keluhan user 'gak bener jawabannya'); dicoba berurutan   /* 🧠 v2.8.6 SMART-FIRST (teks): 1. llama-3.3-70b (teks terpintar+format rapi) 2. kimi-k2 (1T MoE flagship 262K) 3-4. Maverick/Scout (vision) 5. deepseek-r1-distill (math specialist, <think>=hidden) 6. qwen3-32b 7. compound-mini. Soal bergambar tetap Scout/Maverick duluan (vision). 🚫 gpt-oss (v2.6.5). */
+        DUCKAI_MODELS: ['gpt-6-luna', 'claude-haiku-5-5', 'gpt-5.4-mini', 'tinfoil/gpt-oss-120b', 'mistral-small-2603', 'tinfoil/gemma4-31b'],   // 🤖 v3.2.5 ROSTER 2026 (model lama Llama-3.3/Mistral-24B/gpt-4o-mini SUDAH MATI di duck.ai → duck gagal terus = jawaban keyless 'ngawur'!) — terpintar dulu: GPT-6 Luna (default), Claude Haiku 5.5, GPT-5.4 mini, gpt-oss-120b (nalar), Mistral Small 4, Gemma 4 31B   /* 🧠 v2.8.6 SMART-FIRST (teks): 1. llama-3.3-70b (teks terpintar+format rapi) 2. kimi-k2 (1T MoE flagship 262K) 3-4. Maverick/Scout (vision) 5. deepseek-r1-distill (math specialist, <think>=hidden) 6. qwen3-32b 7. compound-mini. Soal bergambar tetap Scout/Maverick duluan (vision). 🚫 gpt-oss (v2.6.5). */
         GROQ_VISION_MODELS: ['meta-llama/llama-4-scout-17b-16e-instruct', 'meta-llama/llama-4-maverick-17b-128e-instruct'],   // 👁️ model VISION Groq (bisa baca gambar, multimodal)
         CEREBRAS_API_KEY: '',          // GRATIS di https://cloud.cerebras.ai — 1 juta token/hari, 30 req/menit
         CEREBRAS_MODELS: ['llama-3.3-70b', 'gpt-oss-120b', 'llama3.1-8b'],
@@ -518,7 +520,7 @@
     /* CACHE VERSIONING: ganti logika jawaban = naikin ini → cache lama auto-dibuang
        (jawaban lama yang salah gak kepake lagi). Harus ikut versi script. */
     const CACHE_VER = 'msb-v3.1.1';   // 🗑️ prompt MCQ/vision berubah → semua ditanya ulang
-    const SCRIPT_VER = '3.2.4';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
+    const SCRIPT_VER = '3.2.5';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
 
     /* =========================================================================
        KUOTA / KEY STATE (MODE UNLIMITED)
@@ -1533,7 +1535,7 @@ return dataUrl;
         if (keyState.dead['Pollinations']) return { error: 'Pollinations dimatikan (paywall)' };
         const prompt = buildPrompt(content);
         const noImgNote = content.images.length > 0 ? '\n\n(Catatan: ada gambar di soal asli, tapi backend ini text-only — jawab dari teks yang ada.)' : '';
-        let lastErr = 'unknown';
+        let lastErr = 'unknown'; let p402 = 0;
         for (const model of CONFIG.POLLI_MODELS) {
             try {
                 log(`🟢 [Pollinations] coba ${model} (tanpa key)`);
@@ -1542,11 +1544,7 @@ return dataUrl;
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ model, messages: [{ role: 'user', content: prompt + noImgNote }], temperature: 0.2, private: true })
                 });
-                if (res.status === 402 || res.status === 403) {
-                    keyState.dead['Pollinations'] = true; saveKeyState();   // 👈 paywall — matikan buat sisa hari ini
-                    log(`🚫 Pollinations kena paywall (HTTP ${res.status}) — dimatikan buat hari ini`);
-                    return { error: `Pollinations paywall (HTTP ${res.status})` };
-                }
+                if (res.status === 402 || res.status === 403) { p402++; lastErr = `${model}: premium/paywall (HTTP ${res.status})`; log(`🚫 [Pollinations] ${model} premium → lanjut model berikutnya`); continue; }   // 🟢 v3.2.5: 402 per-MODEL — tier free 2026 live lagi (riset), dulu sekali 402 = seluruh Pollinations mati seharian = AI gratis ke-2 sia-sia
                 if (res.status === 429) { lastErr = `${model}: rate limit (tunggu ~30-60 dtk)`; log('⚠️ Pollinations', lastErr); continue; }
                 if (!res.ok) { lastErr = `${model}: HTTP ${res.status}`; log('⚠️ Pollinations', lastErr); continue; }
                 const json = await res.json();
@@ -1556,6 +1554,7 @@ return dataUrl;
                 return { ...parsed, model: 'pollinations:' + model };
             } catch (e) { lastErr = `${model}: ${String(e).slice(0, 80)}`; log('⚠️ Pollinations', lastErr); }
         }
+        if (p402 >= CONFIG.POLLI_MODELS.length) { keyState.dead['Pollinations'] = true; saveKeyState(); log('🚫 [Pollinations] SEMUA model premium → dimatikan buat hari ini'); }   // 🟢 v3.2.5: blacklist hanya kalau SEMUA 402
         return { error: 'Pollinations gagal — ' + lastErr };
     }
 
@@ -2003,6 +2002,7 @@ return dataUrl;
             const da = await askAIDuckAI(content);
             if (da && da.answer && !isMulti) { daSingle = { ...da, searches: 0 }; log('🤖 [DuckAI] AI gratis (tanpa key) jawab:', String(da.answer).toUpperCase(), '(' + da.model + ') → dicek silang dgn search'); }   // 🤖 v3.1.5; 🤝 v3.2.1 ensemble
             if (da && da.answer) { daMulti = Array.isArray(da.answer) ? da.answer.slice() : String(da.answer).split(/[,\s]+/).filter((l) => /^[a-h]$/i.test(l)).map((l) => l.toLowerCase()); log('🤖 [DuckAI] multi jawab:', (daMulti.join(', ') || '(kosong)').toUpperCase(), '→ dicocokkan dgn search'); }
+            if (!daSingle && !daMulti) { const po = await askAIPollinations(content); if (po && po.answer) { log('🟢 [Pollinations] AI gratis #2 jawab:', String(po.answer).toUpperCase().substring(0, 30), '(' + po.model + ')'); if (!isMulti) daSingle = { ...po, searches: 0 }; else daMulti = String(po.answer).split(/[,\s]+/).filter((l) => /^[a-h]$/i.test(l)).map((l) => l.toLowerCase()); } }   // 🟢 v3.2.5: duck gagal/cooldown → Pollinations (gratis, no key) nyambung — dulu keyless = search doang = 'ngawur'
         }
 
         if (isCloze) { if (daSingle) { log('🧩 [Cloze] jawaban AI utk semua dropdown (search per-blank gak akurat):'); return daSingle; } return null; }   // 🧩 v3.2.2: cloze/matching = AI-only
