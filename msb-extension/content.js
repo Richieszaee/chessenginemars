@@ -1,28 +1,22 @@
 /* ============================================================
-   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v3.4.0
+   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v3.4.1
    Content script world:MAIN. Key diisi lewat POPUP (chrome.storage
    → bridge.js → postMessage) — berlaku di semua situs (Quizizz/
    Wayground, Extraordinary CBT, Moodle, Google Forms).
-   v3.4.0 📸 SHOT-VISION + ⌨️ HOTKEY COMPUTER-USE (permintaan user:
-   "screenshot aja page nya, abis itu nanti AI liat jawab" + hotkey
-   ala Claude computer-use):
-   1. 📸 AI LIAT & JAWAB — capture viewport (chrome.tabs.
-      captureVisibleTab via bridge→background, tanpa prompt) →
-      downscale 1600px JPEG → 1 foto ke AI vision (Gemini key;
-      tanpa key → Pollinations vision gratis) → AI nulis jawaban
-      per nomor ("1: b") → di-parse → diterapkan. AI NGLIHAT
-      halamannya langsung: gambar/diagram ikut kebaca.
-      Tombol: 📸 di bola · popup biru "📸 AI LIAT & JAWAB" ·
-      msb.shot(). Jawaban di-cache (msb-shot-vision).
-   2. ⌨️ X = GUI muncul ↔ ilang (tekan X lagi = gak muncul —
-      sebelumnya tombol C). C = BERENTI di tengah run ala
-      computer-use (berhenti setelah soal berjalan selesai —
-      flag stopRequested dicek tiap soal di runAll & shot).
-      Alt+M tetap toggle. Diag: field stop: REQ/-.
-   Fitur lama utuh: bypass-page (scanPageLeak + harvestReview
-   v3.3.0), Gemini-first, pool keyless duck→LLM7→Pollinations,
-   low-trust Pollinations, fallback ⚠ semua tipe, cache detox.
-   Test 82/82 PASS (shot 10 baru: parse/norm/hotkey X/C/API/diag).
+   v3.4.1 🩹 FIX SHOT 413 (log user: "Pollinations HTTP 413 Content
+   Too Large" di screenshot 93 KB, tanpa Gemini key):
+   1. Foto dipadatkan OTOMATIS sebelum kirim ke Pollinations —
+      ladder 1100px→850→640→480 (JPEG q turun) sampai muat budget
+      46 KB; masih 413 → gepengin ekstra 420px sekali lagi.
+   2. Pesan error jujur: dulu toast 'no-key' padahal yang gagal
+      terakhir Pollinations → sekarang error TERAKHIR ditampilkan.
+   3. Tips log: isi Gemini key gratis (aistudio.google.com) →
+      shot-vision paling akurat & tanpa batas ukuran.
+   Fitur utuh: 📸 shot-vision (Gemini vision / Pollinations),
+   ⌨️ X = toggle GUI, C = berenti (computer-use), 🔓 bypass-page
+   (scanPageLeak + harvestReview), Gemini-first, pool keyless
+   duck→LLM7→Pollinations, fallback ⚠ semua tipe, cache detox.
+   Test 86/86 PASS.
    ============================================================ */
 
 
@@ -525,7 +519,7 @@
     /* CACHE VERSIONING: ganti logika jawaban = naikin ini → cache lama auto-dibuang
        (jawaban lama yang salah gak kepake lagi). Harus ikut versi script. */
     const CACHE_VER = 'msb-v3.2.6';   // 🗑️ v3.2.6: mesin keyless GANTI TOTAL (roster duck.ai 2026 + Pollinations) → jawaban era lama (disimpan dgn conf tinggi tapi SALAH) dibuang semua — dulu 'jawabannya tetep salah' karena jawaban salah lama terus diputar ulang dari cache
-    const SCRIPT_VER = '3.4.0';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
+    const SCRIPT_VER = '3.4.1';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
 
     /* =========================================================================
        KUOTA / KEY STATE (MODE UNLIMITED)
@@ -2282,6 +2276,36 @@ return dataUrl;
             } catch (e) { resolve(null); }
         });
     }
+    async function shotReencode(dataUrl, maxDim, q) {
+        return new Promise((resolve) => {
+            try {
+                const img = new Image();
+                img.onload = () => {
+                    try {
+                        let w = img.naturalWidth || img.width, h = img.naturalHeight || img.height;
+                        if (!w || !h) return resolve(null);
+                        if (w > maxDim || h > maxDim) { const sc = maxDim / Math.max(w, h); w = Math.floor(w * sc); h = Math.floor(h * sc); }
+                        const c = document.createElement('canvas'); c.width = w; c.height = h;
+                        const ctx = c.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, w, h); ctx.drawImage(img, 0, 0, w, h);
+                        resolve(c.toDataURL('image/jpeg', q));
+                    } catch (e) { resolve(null); }
+                };
+                img.onerror = () => resolve(null);
+                img.src = dataUrl;
+            } catch (e) { resolve(null); }
+        });
+    }
+    const SHOT_POLLI_BUDGET = 46000;   // 📸 v3.4.1: Pollinations POST /openai nolak body kegedean (413 Content Too Large di screenshot 93KB) → padatkan SEBELUM kirim
+    async function shotToBudget(dataUrl, budget) {
+        const steps = [[1100, 0.7], [850, 0.6], [640, 0.5], [480, 0.4]];   // ladder: makin kecil makin gepeng sampe muat
+        let cur = dataUrl;
+        for (const [d, q] of steps) {
+            if (cur.length <= budget) return cur;
+            const nxt = await shotReencode(cur, d, q);
+            if (nxt && nxt.length < cur.length) cur = nxt; else break;
+        }
+        return cur.length <= budget ? cur : null;
+    }
     function shotPrompt(n) {
         return 'Kamu melihat screenshot halaman quiz/LMS (Moodle/Quizizz/CBT). Terlihat ' + n + ' soal berurutan dari atas ke bawah (nomor 1..' + n + '). Untuk SETIAP soal tulis jawaban yang benar. Pilihan ganda: HURUF opsi saja (contoh: b); kalau benar lebih dari satu, pisah koma (contoh: a,c). Dropdown/isian/jodohkan: isian tiap blank dipisah tanda | (contoh: bulu | terbang). Output WAJIB polos tanpa penjelasan tanpa markdown, satu baris per soal, format persis:\n1: <jawaban>\n2: <jawaban>\ndst. Soal yang gak terlihat jelas di screenshot: tulis tanda ? di barisnya.';
     }
@@ -2340,13 +2364,28 @@ return dataUrl;
     async function polliVision(prompt, dataUrl) {
         if (keyState.dead['Pollinations']) return { error: 'Pollinations off' };
         try {
-            log('📸 [Pollinations vision] coba openai (tanpa key, gratis)');
-            const res = await smartFetch('https://text.pollinations.ai/openai', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model: 'openai', messages: [{ role: 'user', content: [{ type: 'text', text: prompt }, { type: 'image_url', image_url: { url: dataUrl } }] }] }) });
-            if (res.status === 402 || res.status === 429) return { error: 'Pollinations kuota/rate-limit (HTTP ' + res.status + ')' };
-            if (!res.ok) return { error: 'Pollinations HTTP ' + res.status };
-            const j = await res.json();
-            const text = j && j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content;
-            return (text && String(text).trim()) ? { ok: true, text: String(text).trim() } : { error: 'Pollinations balikan kosong' };
+            let body = dataUrl;
+            if (body.length > SHOT_POLLI_BUDGET) {   // 📸 v3.4.1: 413 Content Too Large (log user: 93 KB ditolak) → padatkan dulu via ladder
+                const shr = await shotToBudget(body, SHOT_POLLI_BUDGET);
+                if (!shr) return { error: 'screenshot gak bisa dipadatkan cukup kecil buat Pollinations — isi Gemini key gratis di popup (shot jalan mulus)' };
+                log('📸 [Pollinations] foto dipadatkan ' + Math.round(dataUrl.length / 1024) + ' KB → ' + Math.round(shr.length / 1024) + ' KB (guard 413)');
+                body = shr;
+            }
+            for (let attempt = 0; attempt < 2; attempt++) {
+                log('📸 [Pollinations vision] coba openai (tanpa key, gratis)' + (attempt ? ' — foto digecilkan ekstra' : '') + ' [' + Math.round(body.length / 1024) + ' KB]');
+                const res = await smartFetch('https://text.pollinations.ai/openai', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model: 'openai', messages: [{ role: 'user', content: [{ type: 'text', text: prompt }, { type: 'image_url', image_url: { url: body } }] }] }) });
+                if (res.status === 413 && attempt === 0) {   // masih kegedean → gepengin ekstra sekali lagi
+                    const smaller = await shotReencode(body, 420, 0.35);
+                    if (smaller && smaller.length < body.length) { body = smaller; continue; }
+                    return { error: 'Pollinations nolak screenshot (413) walau udah digecilkan — isi Gemini key gratis di popup (aistudio.google.com)' };
+                }
+                if (res.status === 402 || res.status === 429) return { error: 'Pollinations kuota/rate-limit (HTTP ' + res.status + ')' };
+                if (!res.ok) return { error: 'Pollinations HTTP ' + res.status };
+                const j = await res.json();
+                const text = j && j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content;
+                return (text && String(text).trim()) ? { ok: true, text: String(text).trim() } : { error: 'Pollinations balikan kosong' };
+            }
+            return { error: 'Pollinations gagal' };
         } catch (e) { return { error: String((e && e.message) || e).slice(0, 80) }; }
     }
     async function shotAnswer() {
@@ -2365,7 +2404,11 @@ return dataUrl;
             log('📸 screenshot OK — ' + Math.round(shot.length / 1024) + ' KB (' + ((Date.now() - t0) / 1000).toFixed(1) + ' dtk) → kirim ke AI vision, ' + qs.length + ' soal');
             const prompt = shotPrompt(qs.length);
             let r = geminiKeys().length ? await geminiVision(prompt, shot) : { error: 'no-key' };
-            if (!r || !r.ok) { const rp = await polliVision(prompt, shot); if (rp.ok) r = rp; else log('📸 fallback pollinations gagal:', rp.error); }
+            if (!r || !r.ok) {   // 🩹 v3.4.1: dulu toast 'no-key' padahal yang gagal terakhir Pollinations → tampilin error TERAKHIR yang bener
+                const rp = await polliVision(prompt, shot);
+                if (rp.ok) r = rp;
+                else { r = { error: rp.error }; log('📸 fallback pollinations gagal:', rp.error); if (!geminiKeys().length) log('🔑 tips: isi Gemini key di popup (aistudio.google.com — GRATIS) → shot-vision paling akurat & tanpa batas ukuran'); }
+            }
             if (!r || !r.ok) { log('📸 vision gagal:', r && r.error); toast('📸 AI gak bisa liat: ' + ((r && r.error) || '?'), 5000); return; }
             const ans = parseShotAnswers(r.text, qs.length);
             log('📸 AI liat & jawab → ' + r.text.split(/\r?\n/).slice(0, 10).join(' | '));
