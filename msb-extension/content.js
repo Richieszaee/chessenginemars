@@ -1,14 +1,16 @@
 /* ============================================================
-   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v3.1.9
+   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v3.2.0
    Content script world:MAIN. Key diisi lewat POPUP (chrome.storage
    → bridge.js → postMessage) — berlaku di semua situs (Quizizz/
    Wayground, Extraordinary CBT, Moodle, Google Forms).
-   v3.1.9 DIAG UX: tombol 🩺 Diag DI POPUP (sekali klik, hasil
-   tampil di popup + otomatis di-copy — gak perlu console) buat
-   laporan situs yang gak kejawab (mis. lms.smaialazhar33.sch.id).
-   diag sekarang lapor: versi MSB (biar versi-stale langsung
-   ketahuan), backend, duck.ai cooldown, marks ok/fail/warn.
-   Fitur v3.1.1–v3.1.8 tetap utuh (test 32/32).
+   v3.2.0 MOODLE VERIFIED: pipeline DETEKSI diverifikasi di jsdom
+   dgn struktur PERSIS halaman attempt lms.smaialazhar33.sch.id
+   (screenshot user): .que/.qtext/4 radio → terdeteksi ✓, mapping
+   huruf opsi benar ✓. innerText→textContent fallback (hardening).
+   Kesimpulan audit: deteksi bukan masalah — kalau jawab gagal,
+   itu sisi mesin (duck.ai diblok/cooldown, search throttle) →
+   pakai 🩺 Diag di popup + log MULAI buat laporan.
+   Fitur v3.1.1–v3.1.9 tetap utuh (test 32/32).
    ============================================================ */
 
 
@@ -511,7 +513,7 @@
     /* CACHE VERSIONING: ganti logika jawaban = naikin ini → cache lama auto-dibuang
        (jawaban lama yang salah gak kepake lagi). Harus ikut versi script. */
     const CACHE_VER = 'msb-v3.1.1';   // 🗑️ prompt MCQ/vision berubah → semua ditanya ulang
-    const SCRIPT_VER = '3.1.9';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
+    const SCRIPT_VER = '3.2.0';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
 
     /* =========================================================================
        KUOTA / KEY STATE (MODE UNLIMITED)
@@ -782,7 +784,7 @@
         if (!label) label = input.closest('label'); if (!label) label = input.parentElement; if (!label) return '';
         const clone = label.cloneNode(true); replaceMathInClone(clone);   // 🧮 v2.8.3
         clone.querySelectorAll('input,select,textarea').forEach(n => n.remove());
-        const tx = clone.innerText.trim().replace(/\s+/g, ' ');
+        const tx = ((clone.innerText !== undefined ? clone.innerText : (clone.textContent || '')) + '').trim().replace(/\s+/g, ' ');   // 🩹 v3.2.0: innerText fallback textContent (env non-rendered)
         if (tx) return tx;
         try { const cont = input.closest('.r0,.r1,.r2,.r3,.r4,.r5,.r6,li,td,div[class*="option" i],div[class*="answer" i]'); if (cont) { const c2 = cont.cloneNode(true); replaceMathInClone(c2); c2.querySelectorAll('input,select,textarea').forEach(n => n.remove()); const t3 = (c2.innerText || '').trim().replace(/\s+/g, ' '); if (t3) return t3; } } catch (e) {}   // 🎓 v2.8.2: fallback kontainer opsi (.r0/dll) — label kosong bukan akhir dunia
         return '';
@@ -795,7 +797,7 @@
         const clone = el.cloneNode(true);
         replaceMathInClone(clone);   // 🧮 v2.8.3: WAJIB sebelum svg dihapus — mjx-container isinya SVG
         clone.querySelectorAll('input,select,textarea,svg,img,[class*="icon" i],[class*="mark" i]').forEach(n => n.remove());
-        return clone.innerText.trim().replace(/\s+/g, ' ');
+        return ((clone.innerText !== undefined ? clone.innerText : (clone.textContent || '')) + '').trim().replace(/\s+/g, ' ');   // 🩹 v3.2.0: fallback
     }
     function isPlaceholderOption(text) { if (!text) return true; const t = text.trim().toLowerCase(); if (t === '') return true; return /^(choose|pilih|select|--|\.\.\.)/i.test(t); }
     function detectQuestionType(root) {
