@@ -1,22 +1,27 @@
 /* ============================================================
-   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v3.4.1
+   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v3.5.0
    Content script world:MAIN. Key diisi lewat POPUP (chrome.storage
    → bridge.js → postMessage) — berlaku di semua situs (Quizizz/
    Wayground, Extraordinary CBT, Moodle, Google Forms).
-   v3.4.1 🩹 FIX SHOT 413 (log user: "Pollinations HTTP 413 Content
-   Too Large" di screenshot 93 KB, tanpa Gemini key):
-   1. Foto dipadatkan OTOMATIS sebelum kirim ke Pollinations —
-      ladder 1100px→850→640→480 (JPEG q turun) sampai muat budget
-      46 KB; masih 413 → gepengin ekstra 420px sekali lagi.
-   2. Pesan error jujur: dulu toast 'no-key' padahal yang gagal
-      terakhir Pollinations → sekarang error TERAKHIR ditampilkan.
-   3. Tips log: isi Gemini key gratis (aistudio.google.com) →
-      shot-vision paling akurat & tanpa batas ukuran.
-   Fitur utuh: 📸 shot-vision (Gemini vision / Pollinations),
-   ⌨️ X = toggle GUI, C = berenti (computer-use), 🔓 bypass-page
-   (scanPageLeak + harvestReview), Gemini-first, pool keyless
-   duck→LLM7→Pollinations, fallback ⚠ semua tipe, cache detox.
-   Test 86/86 PASS.
+   v3.5.0 🤝 KONSENSUS AI (permintaan user: "AI yang paling cepet
+   jangan langsung jawab, check dulu minimal sama 2 AI setuju"):
+   - Mode tanpa key: kandidat tercepat (DuckAI → LLM7 →
+     Pollinations) di-CROSS-CHECK ke AI LAIN sebelum dipakai.
+     Minimal 2 AI sepakat → SAH jawab (conf 80) → instan, search
+     gak perlu. 3 AI semua sepakat → conf 85.
+   - Beda pendapat semua / cuma 1 AI jawab → kandidat DIBUANG
+     (dulu: langsung dipakai = biang "ngawur") → search yang
+     mutusin; AI×search sepakat tetap sah (conf 88, 2 sumber);
+     solo tanpa bukti search → DITOLAK (⚠ fallback).
+   - Multi-huruf dinormalisasi ("a,c"="c,a"); cloze/matching juga
+     wajib konsensus; early-stop begitu 2 sepakat = hemat kuota
+     Pollinations (100/hari) & LLM7 (30 RPM).
+   - CACHE_VER naik → jawaban era solo gak diputar ulang.
+   Fitur utuh: 📸 shot-vision (fix 413), ⌨️ X/C computer-use,
+   🔓 bypass-page (leak + harvest), Gemini-first, pool keyless,
+   fallback ⚠ semua tipe.
+   Test 90/90 PASS (konsensus 6 baru: T17-ditolak/T21-solo-ditolak/
+   T22/T24/T25/T26/T27/T28).
    ============================================================ */
 
 
@@ -518,8 +523,8 @@
 
     /* CACHE VERSIONING: ganti logika jawaban = naikin ini → cache lama auto-dibuang
        (jawaban lama yang salah gak kepake lagi). Harus ikut versi script. */
-    const CACHE_VER = 'msb-v3.2.6';   // 🗑️ v3.2.6: mesin keyless GANTI TOTAL (roster duck.ai 2026 + Pollinations) → jawaban era lama (disimpan dgn conf tinggi tapi SALAH) dibuang semua — dulu 'jawabannya tetep salah' karena jawaban salah lama terus diputar ulang dari cache
-    const SCRIPT_VER = '3.4.1';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
+    const CACHE_VER = 'msb-v3.5.0';   // 🤝 v3.5.0: konsensus AI = mesin jawaban ganti (jawaban solo era lama gak diputar ulang)   // 🗑️ v3.2.6: mesin keyless GANTI TOTAL (roster duck.ai 2026 + Pollinations) → jawaban era lama (disimpan dgn conf tinggi tapi SALAH) dibuang semua — dulu 'jawabannya tetep salah' karena jawaban salah lama terus diputar ulang dari cache
+    const SCRIPT_VER = '3.5.0';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
 
     /* =========================================================================
        KUOTA / KEY STATE (MODE UNLIMITED)
@@ -2068,16 +2073,55 @@ return dataUrl;
         const isCloze = !!(content.typeInfo && (content.typeInfo.type === 'cloze' || content.typeInfo.type === 'matching'));   // 🧩 v3.2.2
         const noKeyS = !CONFIG.GROQ_API_KEY && !(typeof geminiKeys === 'function' && geminiKeys().length) && !CONFIG.OPENROUTER_API_KEY && !CONFIG.CEREBRAS_API_KEY && !CONFIG.GITHUB_TOKEN && !(typeof localAIReady === 'function' && localAIReady());   // 🖼️ v3.2.3
         const lm = (!isCloze) && tryLocalMath(content, preOpts); if (lm) return lm;   // 🧮 v3.1.3: linier sederhana dijawab deterministik dulu (murah & selalu benar)
-        let daMulti = null; let daSingle = null; let rSearch = null;   // 🤝 v3.2.1 ENSEMBLE: jawaban duck.ai (keyless) dicek silang dgn bukti search — bukan dipakai mentah-mentah
+        let daMulti = null; let daSingle = null; let rSearch = null;   // 🤝 v3.2.1 ENSEMBLE + 🤝 v3.5.0 KONSENSUS: jawaban AI keyless WAJIB dicek dulu
         if (!content.__verify && !(content.images || []).length) {
-            const da = await askAIDuckAI(content);
-            if (da && da.answer && !isMulti) { daSingle = { ...da, searches: 0 }; log('🤖 [DuckAI] AI gratis (tanpa key) jawab:', String(da.answer).toUpperCase(), '(' + da.model + ') → dicek silang dgn search'); }   // 🤖 v3.1.5; 🤝 v3.2.1 ensemble
-            if (da && da.answer) { daMulti = Array.isArray(da.answer) ? da.answer.slice() : String(da.answer).split(/[,\s]+/).filter((l) => /^[a-h]$/i.test(l)).map((l) => l.toLowerCase()); log('🤖 [DuckAI] multi jawab:', (daMulti.join(', ') || '(kosong)').toUpperCase(), '→ dicocokkan dgn search'); }
-            if (!daSingle && !daMulti) { const l7 = await askAILLM7(content); if (l7 && l7.answer) { log('🟣 [LLM7] AI gratis #2 jawab:', String(l7.answer).toUpperCase().substring(0, 30), '(' + l7.model + ')'); if (!isMulti) daSingle = { ...l7, searches: 0 }; else daMulti = String(l7.answer).split(/[,\s]+/).filter((l) => /^[a-h]$/i.test(l)).map((l) => l.toLowerCase()); } }   // 🟣 v3.2.9: duck gagal/cooldown → LLM7 (30 RPM, no key) nyambung
-            if (!daSingle && !daMulti) { const po = await askAIPollinations(content); if (po && po.answer) { log('🟢 [Pollinations] AI gratis #3 (model kecil, LOW-TRUST) jawab:', String(po.answer).toUpperCase().substring(0, 30), '(' + po.model + ')'); if (!isMulti) daSingle = { ...po, searches: 0 }; else daMulti = String(po.answer).split(/[,\s]+/).filter((l) => /^[a-h]$/i.test(l)).map((l) => l.toLowerCase()); } }   // 🟢 v3.2.9: LLM7 juga gagal → Pollinations (100/hari per IP)
+            /* 🤝 v3.5.0 KONSENSUS AI (permintaan user: "AI yang paling cepet jangan
+               langsung jawab, check dulu minimal sama 2 AI setuju"):
+               - kandidat tercepat (DuckAI → LLM7 → Pollinations) di-CROSS-CHECK ke
+                 AI LAIN di pool gratis SEBELUM dipakai;
+               - minimal 2 AI sepakat (jawaban dinormalisasi sama; multi-huruf
+                 di-sort biar "a,c"="c,a") → SAH jawab: conf 80, kalau 3 AI semua
+                 sepakat → conf 85 → langsung return (search gak perlu — hemat waktu);
+               - beda pendapat semua / cuma 1 AI yang jawab → kandidat DIBUANG
+                 (dulu: langsung dipakai = biang "ngawur") → search yang mutusin;
+                 ensemble: AI×search sepakat tetap sah (2 sumber independen),
+                 kandidat solo tanpa bukti search → DITOLAK. */
+            const KEYLESS = [
+                { n: 'DuckAI', f: askAIDuckAI },
+                { n: 'LLM7', f: askAILLM7 },
+                { n: 'Pollinations', f: askAIPollinations }
+            ];
+            const consKey = (a) => { const s = String(Array.isArray(a) ? a.join(',') : (a == null ? '' : a)).toLowerCase().replace(/[,;]/g, ' ').replace(/[^\w\s]/g, '').replace(/\s+/g, ' ').trim(); return /^[a-h]( [a-h])*$/.test(s) ? s.split(' ').sort().join(',') : s; };
+            const votes = [];
+            const topGroup = () => { const g = {}; let best = null; for (const v of votes) { g[v.k] = g[v.k] || []; g[v.k].push(v); if (!best || g[v.k].length > best.length) best = g[v.k]; } return best; };
+            for (const a of KEYLESS) {
+                let r = null; try { r = await a.f(content); } catch (e) {}
+                if (!r || !r.answer || r.error) continue;
+                if (!isMulti) daSingle = { ...r, searches: 0, trust: r.trust || 'solo' }; else daMulti = Array.isArray(r.answer) ? r.answer.slice() : String(r.answer).split(/[,\s]+/).filter((l) => /^[a-h]$/i.test(l)).map((l) => l.toLowerCase());
+                log('🤝 [Konsensus] kandidat ' + a.n + ':', String(Array.isArray(r.answer) ? r.answer.join(',') : r.answer).toUpperCase().substring(0, 30), '→ dicek dulu ke AI lain (jangan langsung jawab)');
+                votes.push({ ans: r.answer, by: a.n, k: consKey(r.answer) });
+                for (const b of KEYLESS) {   // cross-check: AI LAIN dulu → berhenti begitu ada 2 sepakat (hemat kuota & waktu)
+                    if (b.n === a.n) continue;
+                    let rv = null; try { rv = await b.f(content); } catch (e) {}
+                    if (!rv || !rv.answer || rv.error) { log('🤝 [Konsensus]', b.n, 'gak bisa jawab (mati/limit)'); continue; }
+                    votes.push({ ans: rv.answer, by: b.n, k: consKey(rv.answer) });
+                    const tgx = topGroup();
+                    if (tgx && tgx.length >= 2) break;
+                }
+                break;   // kandidat = AI tercepat yang berhasil jawab (urutan chain lama)
+            }
+            const tg = topGroup();
+            if (tg && tg.length >= 2) {
+                const ans = tg[0].ans, conf = tg.length >= 3 ? 85 : 80;
+                log('🤝 [Konsensus] ' + tg.length + ' AI SEPAKAT (' + tg.map(v => v.by).join(' + ') + '):', String(Array.isArray(ans) ? ans.join(',') : ans).toUpperCase().substring(0, 30), '→ SAH (conf ' + conf + ')' + (tg.length >= 3 ? ' — SEMUA ✓' : ' — minimal 2 ✓'));
+                if (isMulti) return { answer: Array.isArray(ans) ? ans.slice() : String(ans).split(/[,\s]+/).filter((l) => /^[a-h]$/i.test(l)).map((l) => l.toLowerCase()), confidence: conf, model: 'msb-consensus' + tg.length, searches: 0 };
+                return { answer: ans, confidence: conf, model: 'msb-consensus' + tg.length, searches: 0 };
+            }
+            if (votes.length > 1) log('🤝 [Konsensus] GAGAL — AI beda pendapat semua (' + votes.map(v => v.by + '=' + String(Array.isArray(v.ans) ? v.ans.join('') : v.ans).toUpperCase().substring(0, 6)).join(', ') + ') → kandidat DIBUANG, search yang mutusin');
+            else if (votes.length === 1) log('🤝 [Konsensus] cuma 1 AI jawab (' + votes[0].by + ') — gak ada yang nyekong → kandidat DIBUANG (jangan langsung jawab)');
         }
 
-        if (isCloze) { if (daSingle) { log('🧩 [Cloze] jawaban AI utk semua dropdown (search per-blank gak akurat):'); return daSingle; } return null; }   // 🧩 v3.2.2: cloze/matching = AI-only
+        if (isCloze) { if (daSingle && /^msb-consensus/.test(String(daSingle.model || ''))) { log('🧩 [Cloze] konsensus AI utk semua dropdown (search per-blank gak akurat):'); return daSingle; } if (daSingle) log('🧩 [Cloze] kandidat cuma 1 AI (gak ke-konfirmasi) → DITOLAK (konsensus v3.5.0) → fallback ⚠'); return null; }   // 🧩 v3.2.2 + 🤝 v3.5.0: cloze = AI-only TAPI wajib konsensus 2 AI
         if (CONFIG.MATH_RE.test(txt) && !/himpunan|irisan|gabungan|kulumbuhan|union/i.test(txt)) return null;
         const fileWords = (src) => { try { const f = decodeURIComponent((new URL(src, location.href).pathname.split('/').pop() || '')); return f.replace(/\.[a-z0-9]{2,5}$/i, '').split(/[^a-zA-Z0-9]+/).filter(w => w.length >= 3 && !/^(img|image|images|soal|gambar|photo|foto|download|thumb|thumbnail|media|asset|assets|question|quiz|no|opt|opsi)$/i.test(w)).slice(0, 5); } catch (e) { return []; } };   // 🖼️ v3.1.0: kata bermakna dari nama file gambar
         let opts = (content.options || []).filter(o => (o.text && o.text.length >= 2) || o.imageSrc).slice(0, 6);   // 🖼️ v3.1.0: opsi GAMBAR ikut (Quizizz/Moodle opsi berupa gambar)
@@ -2156,13 +2200,13 @@ return dataUrl;
         // 🤝 v3.2.1 ENSEMBLE — DuckAI × search: sepakat = boost; beda = nilai bukti
         if (daSingle) {
             const dL = String(daSingle.answer).toLowerCase().trim();
-            if (!rSearch) { log('🤝 [Ensemble] search gak punya bukti → pakai DuckAI:', dL.toUpperCase()); return { ...daSingle, searches: searchCount }; }
+            if (!rSearch) { log('🤝 [Ensemble] search gak punya bukti & kandidat cuma 1 AI (gak ke-konfirmasi) → DITOLAK (v3.5.0 konsensus: gak jawab sendirian)'); return null; }
             const sL = String(rSearch.answer).toLowerCase().trim();
             if (sL === dL) { log('🤝 [Ensemble] DuckAI & search SEPAKAT →', dL.toUpperCase(), '(confidence 88)'); return { ...daSingle, confidence: 88, searches: searchCount }; }
             const sScore = scores[sL] || 0, dScore = scores[dL] || 0;
             const strong = rSearch.model === 'google-only-f1' || (sScore >= 6 && sScore >= 2 * Math.max(dScore, 1)) || (daSingle.trust === 'low' && sScore >= 2 && sScore > dScore);   // 🟢 v3.2.10: jawaban low-trust (Pollinations gpt-oss-20b) — bukti search secuil 2 poin & unggul doang langsung menang
-            log('🤝 [Ensemble] BEDA: DuckAI=' + dL.toUpperCase() + ' vs search=' + sL.toUpperCase() + ' (skor ' + sScore + ' vs ' + dScore + ')' + (strong ? ' → bukti search jauh lebih kuat → pakai search' : ' → bukti search lemah → tetap DuckAI'));
-            return strong ? { ...rSearch, searches: searchCount } : { ...daSingle, searches: searchCount };
+            log('🤝 [Ensemble] BEDA: AI=' + dL.toUpperCase() + ' vs search=' + sL.toUpperCase() + ' (skor ' + sScore + ' vs ' + dScore + ')' + (strong ? ' → bukti search jauh lebih kuat → pakai search' : ' → kandidat gak ke-konfirmasi AI lain + search lemah → DITOLAK (⚠ fallback)'));
+            return strong ? { ...rSearch, searches: searchCount } : null;   // 🤝 v3.5.0: dulu "tetap DuckAI" (jawab sendirian) → sekarang gak sah; AI×search SEPAKAT (di atas) tetap sah = 2 sumber
         }
         return rSearch;
     }
@@ -2489,7 +2533,7 @@ return dataUrl;
                 const conf = result.confidence || 50; const lowConf = conf < CONFIG.MIN_AI_CONFIDENCE;
                 if (applyAnswer(root, result.answer, content.typeInfo)) { if (lowConf) { addMark(root, 'warn'); warn++; } else { addMark(root, hasImg ? 'img' : 'ok'); if (hasImg) imgOK++; else ok++; } }
                 else { addMark(root, 'fail'); fail++; }
-                if (CONFIG.AUTO_SAVE_AI && hash && !lowConf && /gemini|groq|pollinations|duckai|cerebras|github|openrouter|local|msb-page-leak|msb-harvest|msb-shot/i.test(String(result.model || ''))) { newAI[hash] = { answer: result.answer, votes: 1, source: result.model || 'gemini', confidence: conf, type: content.typeInfo.type, model: result.model, text: content.text.substring(0, 200), updatedAt: Date.now() }; }   // 🗑️ v3.2.6: hanya jawaban AI/ensemble yang di-cache — search-only (google-only-f1/f2) gak dipercaya buat diputer ulang (sumber 'jawabannya tetep salah')
+                if (CONFIG.AUTO_SAVE_AI && hash && !lowConf && /gemini|groq|pollinations|duckai|cerebras|github|openrouter|local|msb-page-leak|msb-harvest|msb-shot|msb-consensus/i.test(String(result.model || ''))) { newAI[hash] = { answer: result.answer, votes: 1, source: result.model || 'gemini', confidence: conf, type: content.typeInfo.type, model: result.model, text: content.text.substring(0, 200), updatedAt: Date.now() }; }   // 🗑️ v3.2.6: hanya jawaban AI/ensemble yang di-cache — search-only (google-only-f1/f2) gak dipercaya buat diputer ulang (sumber 'jawabannya tetep salah')
             } else { addMark(root, 'fail'); fail++; }
             state.lastSummary.push('[' + (i + 1) + '] ' + content.typeInfo.type + (hasImg ? ' 🖼' : '') + ' → ' + (result && result.answer ? String(result.answer).replace(/\n/g, ' | ').substring(0, 40) : '✗ GAGAL') + ' (' + ((result && result.model) || '?') + ', conf ' + ((result && result.confidence) || '-') + ')' + (result && (result.confidence || 0) < 40 ? ' ⚠' : ''));   // 🩺 v3.2.6: riwayat jawaban per soal → Diag nunjukin SALAHNYA dari siapa
             if (i < qs.length - 1) await sleep(600);   // 🩹 v2.5.3: jeda antar soal — SPA butuh re-render, klik kilat bikin crash
