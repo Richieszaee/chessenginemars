@@ -1,14 +1,14 @@
 /* ============================================================
-   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v3.0.0
+   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v3.0.1
    Content script world:MAIN. Key diisi lewat POPUP (chrome.storage
    → bridge.js → postMessage) — berlaku di semua situs.
-   v3.0.0 GOOGLE-ONLY: jawab soal TANPA api key dari hasil Google
-   Search (popup: Sumber jawaban → GOOGLE ONLY / msb.useBackend
-   ('google')). Fase 1: 1 query soal → opsi unik yang muncul di
-   hasil = jawaban. Fase 2: tiap opsi query sendiri → skor
-   kepadatan kata soal di judul/snippet; margin tipis → gak
-   dijawab (anti ngawur). Math murni & soal gambar tetap butuh
-   AI (tanpa key → skip). AI+RAG path v2.9.0 tetap utuh.
+   v3.0.1 GOOGLE-ONLY+ (dari log user): fase-1 EVIDENCE peka tanda
+   (regex 'x > 2' ≠ 'x < 2' — dulu normalisasi ngebuang > < jadi
+   soal math selalu seri → ditolak). Query dibersihin dari teks
+   opsi yang nempel ("…adalah jawaban. Ax > 2Bx < 2Cx >…") + huruf
+   opsi + kata "jawaban". Entity HTML (&gt; &lt;) di-decode. Toast
+   "isi key" gak muncul lagi di mode GOOGLE-ONLY. Anti-ngawur:
+   evidence seri → tetap gak dijawab.
    ============================================================ */
 
 
@@ -509,8 +509,8 @@
 
     /* CACHE VERSIONING: ganti logika jawaban = naikin ini → cache lama auto-dibuang
        (jawaban lama yang salah gak kepake lagi). Harus ikut versi script. */
-    const CACHE_VER = 'msb-v3.0.0';   // 🗑️ prompt MCQ/vision berubah → semua ditanya ulang
-    const SCRIPT_VER = '3.0.0';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
+    const CACHE_VER = 'msb-v3.0.1';   // 🗑️ prompt MCQ/vision berubah → semua ditanya ulang
+    const SCRIPT_VER = '3.0.1';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
 
     /* =========================================================================
        KUOTA / KEY STATE (MODE UNLIMITED)
@@ -1744,12 +1744,17 @@
        Math murni & opsi gambar → null (butuh AI; google gak bisa ngitung).
        ========================================================================= */
     async function solveBySearch(content) {
-        const txt = content.text || '';
+        const dec = (t) => t.replace(/&gt;/g, '>').replace(/&lt;/g, '<').replace(/&quot;/g, '"').replace(/&#0?39;/g, "'").replace(/&amp;/g, '&');   // 🩹 v3.0.1: &gt; &lt; di DOM situs → decode dulu
+        const txt = dec(content.text || '');
         if (CONFIG.MATH_RE.test(txt) && !/himpunan|irisan|gabungan|kulumbuhan|union/i.test(txt)) return null;
         const opts = (content.options || []).filter(o => o.text && o.text.length >= 2).slice(0, 6);
+        opts.forEach(o => { o.text = dec(o.text); });
         if (opts.length < 2) return null;
         const kept = txt.split('\n').filter(l => !CONFIG.MULTI_HINT.test(l));
-        const qBase = cleanMoodleNoise((kept.length ? kept.join(' ') : txt).replace(/\.{2,}/g, '').trim()).substring(0, 180);   // 🩹 kalau SEMUA baris kefilter ("Pilih semua planet…" 1 baris) → pakai teks asli
+        let q0 = (kept.length ? kept.join(' ') : txt).replace(/\.{2,}/g, '').trim();
+        for (const o of opts) { const t = o.text.trim(); if (t.length >= 2) q0 = q0.split(t).join(' '); }   // 🩹 v3.0.1: teks opsi yang nempel di teks soal ("…adalah jawaban. Ax > 2Bx < 2…") dibuang dari query
+        q0 = q0.replace(/(?:^|\s)[A-Ha-h](?=\s|$)/g, ' ').replace(/\s*(?:jawaban|answer)\s*\.?\s*$/i, ' ').replace(/\s+/g, ' ').trim();   // 🩹 v3.0.1: sisa huruf opsi + kata "jawaban" ikut kebuang
+        const qBase = cleanMoodleNoise(q0).substring(0, 180);   // 🩹 kalau SEMUA baris kefilter ("Pilih semua planet…" 1 baris) → pakai teks asli
         if (qBase.length < 12) return null;
         const norm = (s) => s.toLowerCase().replace(/[^a-z0-9\u00C0-\u024F\u4E00-\u9FFF\s]/gi, ' ').replace(/\s+/g, ' ').trim();
         const STOP = new Set('yang dari adalah ada dan atau untuk dengan ini itu merupakan soal dalam oleh pada jika maka karena tidak bukan juga akan telah sudah pernah semua setiap berapakah manakah berikan sebutkan jelaskan disebut sebagai nomor the of and or is are what which for with that this from was were has have'.split(' '));
@@ -1761,7 +1766,15 @@
         const r1 = await bridgeSearch(qBase); searchCount++;
         const res1 = r1 && r1.src && r1.src !== 'none' ? parseSearchResults(r1.html, r1.src) : [];
         if (res1.length) {
-            const body = norm(res1.join('\n'));
+            const raw1 = res1.join('\n');
+            const evRe = (t) => { const e = t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s*').trim(); return e.length < 2 ? null : new RegExp(e, 'gi'); };   // 🌐 peka tanda: 'x > 2' ≠ 'x < 2' (norm dulu ngebuang > < → padahal ITU inti soal math)
+            let bestO = null, bestN = 0, ties = 0;
+            for (const o of opts) { const re = evRe(o.text); if (!re) continue; const n = Math.min((raw1.match(re) || []).length, 5); if (n > bestN) { bestN = n; bestO = o; ties = 0; } else if (n === bestN && n > 0) ties++; }
+            if (bestO && bestN > 0 && ties === 0 && !isMulti) {
+                log('🌐 [GoogleOnly] fase-1 EVIDENCE: opsi', bestO.letter.toUpperCase(), 'muncul', bestN, 'x persis di hasil search — langsung jawab');
+                return { answer: bestO.letter, confidence: 85, model: 'google-only-f1', searches: searchCount };
+            }
+            const body = norm(raw1);
             for (const o of opts) { const ot = norm(o.text); scores[o.letter] = ot.length >= 3 && body.includes(ot.substring(0, Math.min(60, ot.length))) ? 2 : 0; }
             const best = Math.max.apply(null, opts.map(o => scores[o.letter] || 0));
             const winners = opts.filter(o => scores[o.letter] === best && best > 0);
@@ -1803,7 +1816,7 @@
     async function runAll() {
         if (state.busy) { toast('Proses...', 1000); return; }
         const qs = detectQuestions(); if (!qs.length) { toast('Tidak ada soal terdeteksi', 1500); return; }
-        if (!geminiKeys().length && !CONFIG.GROQ_API_KEY && !CONFIG.OPENROUTER_API_KEY && !localAIReady()) toast('Gak ada backend → isi Groq key / Gemini key', 5000);   // v2.5.8: gak nyesek mode Groq lagi
+        if (!geminiKeys().length && !CONFIG.GROQ_API_KEY && !CONFIG.OPENROUTER_API_KEY && !localAIReady() && CONFIG.AI_BACKEND !== 'google') toast('Gak ada backend → isi Groq key / Gemini key', 5000);   // 🩹 v3.0.1: mode GOOGLE-ONLY emang gak butuh key → jangan di-toast   // v2.5.8: gak nyesek mode Groq lagi
         state.busy = true; state.aiCallCount = 0;
         let ok = 0, fail = 0, warn = 0, imgOK = 0; const newAI = {};   // 🩹 v2.9.1: DI LUAR try — dulu di dalam try → setelah finally `ok is not defined` (error tiap selesai run)
         const noKey = !CONFIG.GROQ_API_KEY && !geminiKeys().length && !CONFIG.OPENROUTER_API_KEY && !CONFIG.CEREBRAS_API_KEY && !CONFIG.GITHUB_TOKEN && !localAIReady();   // 🌐 v3.0.0: gak ada key sama sekali → mode GOOGLE-ONLY
