@@ -51,7 +51,7 @@
         return { src: 'none', html: '' };
     }
     /* ---------- 🤖 DUCK.AI (AI gratis tanpa key) ---------- */
-    const DUCK_MODELS = ['gpt-4o-mini', 'mistralai/Mistral-Small-24B-Instruct-2501', 'meta-llama/Llama-3.3-70B-Instruct-Turbo'];
+    const DUCK_MODELS = ['meta-llama/Llama-3.3-70B-Instruct-Turbo', 'mistralai/Mistral-Small-24B-Instruct-2501', 'gpt-4o-mini'];   // 🤖 v3.2.1: terpintar dulu (70B) — jawaban keyless salah = keluhan utama user
     let vqd = '', vqdT = 0;
     async function duckFetch(url, init, timeout) {
         try {

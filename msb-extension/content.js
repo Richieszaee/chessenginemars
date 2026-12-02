@@ -1,16 +1,17 @@
 /* ============================================================
-   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v3.2.0
+   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v3.2.1
    Content script world:MAIN. Key diisi lewat POPUP (chrome.storage
    → bridge.js → postMessage) — berlaku di semua situs (Quizizz/
    Wayground, Extraordinary CBT, Moodle, Google Forms).
-   v3.2.0 MOODLE VERIFIED: pipeline DETEKSI diverifikasi di jsdom
-   dgn struktur PERSIS halaman attempt lms.smaialazhar33.sch.id
-   (screenshot user): .que/.qtext/4 radio → terdeteksi ✓, mapping
-   huruf opsi benar ✓. innerText→textContent fallback (hardening).
-   Kesimpulan audit: deteksi bukan masalah — kalau jawab gagal,
-   itu sisi mesin (duck.ai diblok/cooldown, search throttle) →
-   pakai 🩺 Diag di popup + log MULAI buat laporan.
-   Fitur v3.1.1–v3.1.9 tetap utuh (test 32/32).
+   v3.2.1 ENSEMBLE (dari user: "gak bener jawabannya" di mode
+   keyless): jawaban duck.ai TIDAK dipakai mentah-mentah — dicek
+   silang dgn bukti search: SEPAKAT → confidence 88; BEDA → pakai
+   yang buktinya jauh lebih kuat (evidence unik / skor >= 6 & 2x);
+   search gak punya bukti → tetap DuckAI. Model duck.ai di-reorder
+   terpintar dulu (Llama-3.3-70B-Turbo; gpt-4o-mini kecil sering
+   salah nalar). Tombol 🗑️ Bersihkan cache jawaban di popup
+   (jawaban salah yang ke-cache bikin salah terus).
+   Test 35/35 PASS (solver 18, LocalMath 14, DuckAI 3).
    ============================================================ */
 
 
@@ -471,7 +472,7 @@
         /* ---- Backend gratis pengganti Pollinations (semua OpenAI-compatible, key GRATIS) ---- */
         GROQ_API_KEY: '',              // ⭐ UTAMA: GRATIS https://console.groq.com/keys — gpt-oss-120b: 1.000 req/hari, 30/menit, tanpa kartu
         GROQ_MODELS: ['qwen/qwen3.8-27b', 'llama-3.3-70b-versatile', 'kimi-k2-instruct', 'meta-llama/llama-4-maverick-17b-128e-instruct', 'meta-llama/llama-4-scout-17b-16e-instruct', 'deepseek-r1-distill-llama-70b', 'qwen/qwen3-32b', 'groq/compound-mini'],   // 🧠 v3.1.5: Groq shutdown llama-3.3 (16/8/26), llama-4 & qwen3-32b (17/7/26), compound-mini (21/9/26) — yg tersisa gratis: qwen3.8-27b (gpt-oss DILARANG user); model lama dibiarkan — 404 auto-blacklist v2.9.1
-        DUCKAI_MODELS: ['gpt-4o-mini', 'mistralai/Mistral-Small-24B-Instruct-2501', 'meta-llama/Llama-3.3-70B-Instruct-Turbo'],   // 🤖 v3.1.5: duck.ai — AI GRATIS tanpa key (DuckDuckGo); dicoba berurutan   /* 🧠 v2.8.6 SMART-FIRST (teks): 1. llama-3.3-70b (teks terpintar+format rapi) 2. kimi-k2 (1T MoE flagship 262K) 3-4. Maverick/Scout (vision) 5. deepseek-r1-distill (math specialist, <think>=hidden) 6. qwen3-32b 7. compound-mini. Soal bergambar tetap Scout/Maverick duluan (vision). 🚫 gpt-oss (v2.6.5). */
+        DUCKAI_MODELS: ['meta-llama/Llama-3.3-70B-Instruct-Turbo', 'mistralai/Mistral-Small-24B-Instruct-2501', 'gpt-4o-mini'],   // 🤖 v3.2.1: terPINTAR dulu (70B) — gpt-4o-mini kecil sering salah nalar (keluhan user 'gak bener jawabannya'); dicoba berurutan   /* 🧠 v2.8.6 SMART-FIRST (teks): 1. llama-3.3-70b (teks terpintar+format rapi) 2. kimi-k2 (1T MoE flagship 262K) 3-4. Maverick/Scout (vision) 5. deepseek-r1-distill (math specialist, <think>=hidden) 6. qwen3-32b 7. compound-mini. Soal bergambar tetap Scout/Maverick duluan (vision). 🚫 gpt-oss (v2.6.5). */
         GROQ_VISION_MODELS: ['meta-llama/llama-4-scout-17b-16e-instruct', 'meta-llama/llama-4-maverick-17b-128e-instruct'],   // 👁️ model VISION Groq (bisa baca gambar, multimodal)
         CEREBRAS_API_KEY: '',          // GRATIS di https://cloud.cerebras.ai — 1 juta token/hari, 30 req/menit
         CEREBRAS_MODELS: ['llama-3.3-70b', 'gpt-oss-120b', 'llama3.1-8b'],
@@ -513,7 +514,7 @@
     /* CACHE VERSIONING: ganti logika jawaban = naikin ini → cache lama auto-dibuang
        (jawaban lama yang salah gak kepake lagi). Harus ikut versi script. */
     const CACHE_VER = 'msb-v3.1.1';   // 🗑️ prompt MCQ/vision berubah → semua ditanya ulang
-    const SCRIPT_VER = '3.2.0';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
+    const SCRIPT_VER = '3.2.1';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
 
     /* =========================================================================
        KUOTA / KEY STATE (MODE UNLIMITED)
@@ -1913,10 +1914,10 @@
         const preOpts = (content.options || []).map(o => ({ letter: o.letter, text: dec(o.text || '') })).filter(o => o.text && o.text.length >= 1).slice(0, 6);
         const isMulti = !!(content.typeInfo && (content.typeInfo.multi || content.typeInfo.type === 'checkbox'));   // 🩹 v3.1.8: checkbox selalu multi (dideklarasi awal — dipakai hook duck.ai)
         const lm = tryLocalMath(content, preOpts); if (lm) return lm;   // 🧮 v3.1.3: linier sederhana dijawab deterministik dulu (murah & selalu benar)
-        let daMulti = null;   // 🤝 v3.1.8: huruf duck.ai buat soal multi (di-union dgn hasil search)
+        let daMulti = null; let daSingle = null; let rSearch = null;   // 🤝 v3.2.1 ENSEMBLE: jawaban duck.ai (keyless) dicek silang dgn bukti search — bukan dipakai mentah-mentah
         if (!content.__verify && !(content.images || []).length) {
             const da = await askAIDuckAI(content);
-            if (da && da.answer && !isMulti) { log('🤖 [DuckAI] AI gratis (tanpa key) jawab:', String(da.answer).toUpperCase(), '(' + da.model + ')'); return { ...da, searches: 0 }; }   // 🤖 v3.1.5; 🩹 v3.1.6 fail-fast
+            if (da && da.answer && !isMulti) { daSingle = { ...da, searches: 0 }; log('🤖 [DuckAI] AI gratis (tanpa key) jawab:', String(da.answer).toUpperCase(), '(' + da.model + ') → dicek silang dgn search'); }   // 🤖 v3.1.5; 🤝 v3.2.1 ensemble
             if (da && da.answer) { daMulti = Array.isArray(da.answer) ? da.answer.slice() : String(da.answer).split(/[,\s]+/).filter((l) => /^[a-h]$/i.test(l)).map((l) => l.toLowerCase()); log('🤖 [DuckAI] multi jawab:', (daMulti.join(', ') || '(kosong)').toUpperCase(), '→ dicocokkan dgn search'); }
         }
 
@@ -1951,19 +1952,20 @@
             let bestO = null, bestN = 0, ties = 0;
             for (const o of opts) { const re = evRe(o.text); if (!re) continue; const n = Math.min((raw1.match(re) || []).length, 5); if (n > bestN) { bestN = n; bestO = o; ties = 0; } else if (n === bestN && n > 0) ties++; }
             if (bestO && bestN > 0 && ties === 0 && !isMulti) {
-                log('🌐 [GoogleOnly] fase-1 EVIDENCE: opsi', bestO.letter.toUpperCase(), 'muncul', bestN, 'x persis di hasil search — langsung jawab');
-                return { answer: bestO.letter, confidence: 85, model: 'google-only-f1', searches: searchCount };
+                log('🌐 [GoogleOnly] fase-1 EVIDENCE: opsi', bestO.letter.toUpperCase(), 'muncul', bestN, 'x persis di hasil search');
+                rSearch = { answer: bestO.letter, confidence: 85, model: 'google-only-f1', searches: searchCount };
             }
             const body = norm(raw1);
             for (const o of opts) { const ot = norm(o.text); scores[o.letter] = ot.length >= 3 && body.includes(ot.substring(0, Math.min(60, ot.length))) ? 2 : 0; }
             const best = Math.max.apply(null, opts.map(o => scores[o.letter] || 0));
             const winners = opts.filter(o => scores[o.letter] === best && best > 0);
             if (winners.length === 1 && !isMulti) {
-                log('🌐 [GoogleOnly] fase-1: opsi', winners[0].letter.toUpperCase(), 'muncul di hasil search — langsung jawab');
-                return { answer: winners[0].letter, confidence: 85, model: 'google-only-f1', searches: searchCount };
+                log('🌐 [GoogleOnly] fase-1: opsi', winners[0].letter.toUpperCase(), 'muncul di hasil search');
+                rSearch = { answer: winners[0].letter, confidence: 85, model: 'google-only-f1', searches: searchCount };
             }
         }
-        // FASE 2 — tiap opsi query sendiri
+        // FASE 2 — tiap opsi query sendiri (skip kalau fase-1 udah unik)
+        if (!rSearch) {
         log('🌐 [GoogleOnly]' + (res1.length ? ' fase-1 ambigu (' + res1.length + ' hasil) →' : ' fase-1 KOSONG (halaman hasil gak ke-parse / engine diblok) →') + ' fase-2 per-opsi (' + opts.length + ' query)');
         for (const o of opts) {
             const optWords = norm(o.text).split(' ').filter(w => w.length >= 2).slice(0, 12);
@@ -1978,6 +1980,7 @@
             for (const w of qWords) { if (optText.includes(w)) continue; const occ = body.split(w).length - 1; if (occ) sc += 2 * Math.min(occ, 4); }   // 🌐 makin banyak kata soal muncul = makin relevan (cap 4/kata)
             scores[o.letter] = (scores[o.letter] || 0) + sc;
         }
+        }   // 🤝 v3.2.1: akhir skip fase-2
         const sorted = opts.slice().sort((a, b) => (scores[b.letter] || 0) - (scores[a.letter] || 0));
         const top = sorted[0], second = sorted[1];
         const tS = scores[top.letter] || 0, sS = scores[second ? second.letter : '_'] || 0;
@@ -1989,10 +1992,22 @@
             log('🌐 [GoogleOnly] multi pilih:', picks.join(', ').toUpperCase());
             return { answer: picks, confidence: 55, model: 'google-only-multi', searches: searchCount };
         }
-        if (tS < 2) { log('🌐 [GoogleOnly] nol bukti (skor ' + tS + ' vs ' + sS + ')' + (emptyCount === searchCount ? ' — SEMUA search balik kosong: engine diblok/halaman gak ke-parse (coba run lagi — kadang Google ngeblok sesaat)' : ' — gak ada kata soal yang muncul di hasil')); return null; }   // 🌐 v3.1.0 berani; 🩹 v3.1.1 bedain search-gagal vs gak-ada-bukti
-        const conf = Math.max(45, Math.min(88, 55 + Math.round((tS - sS) * 2)));
-        log('🌐 [GoogleOnly] fase-2 menang:', top.letter.toUpperCase(), '(skor ' + tS + ' vs ' + sS + ', ' + searchCount + ' search)');
-        return { answer: top.letter, confidence: conf, model: 'google-only-f2', searches: searchCount };
+        if (!rSearch) {
+            if (tS < 2) { log('🌐 [GoogleOnly] nol bukti (skor ' + tS + ' vs ' + sS + ')' + (emptyCount === searchCount ? ' — SEMUA search balik kosong: engine diblok/halaman gak ke-parse (coba run lagi — kadang Google ngeblok sesaat)' : ' — gak ada kata soal yang muncul di hasil')); if (!daSingle) return null; }   // 🌐 v3.1.0 berani; 🤝 v3.2.1: kalau ada kandidat DuckAI → lanjut ensemble
+            else { const conf = Math.max(45, Math.min(88, 55 + Math.round((tS - sS) * 2))); log('🌐 [GoogleOnly] fase-2 menang:', top.letter.toUpperCase(), '(skor ' + tS + ' vs ' + sS + ', ' + searchCount + ' search)'); rSearch = { answer: top.letter, confidence: conf, model: 'google-only-f2', searches: searchCount }; }
+        }
+        // 🤝 v3.2.1 ENSEMBLE — DuckAI × search: sepakat = boost; beda = nilai bukti
+        if (daSingle) {
+            const dL = String(daSingle.answer).toLowerCase().trim();
+            if (!rSearch) { log('🤝 [Ensemble] search gak punya bukti → pakai DuckAI:', dL.toUpperCase()); return { ...daSingle, searches: searchCount }; }
+            const sL = String(rSearch.answer).toLowerCase().trim();
+            if (sL === dL) { log('🤝 [Ensemble] DuckAI & search SEPAKAT →', dL.toUpperCase(), '(confidence 88)'); return { ...daSingle, confidence: 88, searches: searchCount }; }
+            const sScore = scores[sL] || 0, dScore = scores[dL] || 0;
+            const strong = rSearch.model === 'google-only-f1' || (sScore >= 6 && sScore >= 2 * Math.max(dScore, 1));
+            log('🤝 [Ensemble] BEDA: DuckAI=' + dL.toUpperCase() + ' vs search=' + sL.toUpperCase() + ' (skor ' + sScore + ' vs ' + dScore + ')' + (strong ? ' → bukti search jauh lebih kuat → pakai search' : ' → bukti search lemah → tetap DuckAI'));
+            return strong ? { ...rSearch, searches: searchCount } : { ...daSingle, searches: searchCount };
+        }
+        return rSearch;
     }
 
     async function runAll() {
