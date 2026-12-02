@@ -1,12 +1,12 @@
 /* ============================================================
-   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v2.8.6
+   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v2.9.0
    Content script world:MAIN. Key diisi lewat POPUP (chrome.storage
    → bridge.js → postMessage) — berlaku di semua situs.
-   v2.8.6 SMART-FIRST: soal teks dicoba ke model TERPINTAR dulu —
-   llama-3.3-70b (terpintar Groq, format rapi) → Kimi K2 (1T MoE,
-   skor naik 15→70) → Maverick/Scout (vision) → qwen → R1 → dsb.
-   Kimi K2 dgn self-check + temp 0.05; DeepSeek R1 reasoning_format
-   hidden (jawaban bersih, parse gak rusak).
+   v2.9.0 WEB SMART (RAG): soal → Google Search (relay bridge →
+   background service worker bebas CORS; fallback DuckDuckGo html/
+   lite) → top-6 hasil real dikirim ke AI sebagai SUMBER UTAMA →
+   Groq/Gemini jawab hurufnya. Math murni skip search (prompt math
+   + verifikasi silang). API manual: msb.webSearch("query").
    ============================================================ */
 
 
@@ -491,6 +491,9 @@
         MIN_APPLY_SCORE: 60,
         MIN_AI_CONFIDENCE: 40,
         VERIFY_BELOW: 95,              // 👈 confidence di bawah ini → jawaban DIVERIFIKASI ulang sebelum diklik (v2.5.7: 90→95, hampir semua dicek)
+        WEB_SEARCH: true,             // 🔎 v2.9.0 RAG: cari konteks di Google Search dulu → AI jawab BERBASIS HASIL PENCARIAN
+        WEB_SEARCH_SNIPPETS: 6,       // 🔎 max hasil yang dikirim ke AI
+        WEB_SEARCH_TIMEOUT: 10000,    // 🔎 timeout total 1 pencarian (Google→DDG→lite)
         MATH_RE: /√|²|³|⁴|\^|\\sqrt|\\frac|\\times|\\div|π|∫|persamaan|sederhanakan|bentuk\s+sederhana|hasil\s+dari|hitunglah|tentukan\s+nilai|nilainya|penyelesaian|pangkat|pertidaksamaan|ketidaksamaan|akar|integral|turunan|derivat|diskon|bunga|\d+\s*[\+×÷x*/]\s*\d+|∪|∩|⊆|⊂|∈|∉|\{\s*\d|himpunan|irisan|gabungan|kulumbuhan|banyak\s+anggota|n\s*\(\s*[A-Z]/i,  // 🧮 v2.8.3 + himpunan (∪ ∩ ⊆ {1,2,3}, n(A), irisan/gabungan) — tanpa minus: rentang tahun 1945-1998 gak boleh salah-picu: rentang tahun 1945-1998 gak boleh salah-picu) v2.8.1: deteksi soal MATH → prompt khusus + verifikasi silang WAJIB
         GEMINI_QUALITY_FIRST: true,    // 🧠 v2.6.0: true = Gemini FLASH PENUH dulu (paling pintar, ~20/hari → auto turun ke flash-lite → Groq). false = hemat (flash-lite dulu)
         AI_MODE: 'groq',               // 🎛️ v2.6.2: DEFAULT 'groq' (Kayak versi lama: Groq dulu) — fallback pinter: Flash → Gemma 27B → lite. Bisa ganti di popup: quality/gemma/fast/groq
@@ -504,8 +507,8 @@
 
     /* CACHE VERSIONING: ganti logika jawaban = naikin ini → cache lama auto-dibuang
        (jawaban lama yang salah gak kepake lagi). Harus ikut versi script. */
-    const CACHE_VER = 'msb-v2.8.6';   // 🗑️ prompt MCQ/vision berubah → semua ditanya ulang
-    const SCRIPT_VER = '2.8.6';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
+    const CACHE_VER = 'msb-v2.9.0';   // 🗑️ prompt MCQ/vision berubah → semua ditanya ulang
+    const SCRIPT_VER = '2.9.0';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
 
     /* =========================================================================
        KUOTA / KEY STATE (MODE UNLIMITED)
@@ -918,6 +921,73 @@
             return { ok: br.status >= 200 && br.status < 300, status: br.status, headers: new Map([['location', br.loc || '']]), text: async () => br.body, json: async () => { try { return JSON.parse(br.body || 'null'); } catch (_) { return null; } } };
         }
     }
+    /* =========================================================================
+       🔎 WEB SEARCH RAG (v2.9.0) — soal → Google Search → konteks → AI
+       MAIN world gak bisa baca google.com (CORS) → relay bridge → background
+       service worker (bebas CORS, host_permissions <all_urls>) → parse hasil.
+       ========================================================================= */
+    let searchSeq = 0; const searchPending = new Map();
+    window.addEventListener('message', e => {
+        if (e.source !== window || !e.data || e.data.type !== 'msb_search_result') return;
+        const p = searchPending.get(e.data.id); if (!p) return;
+        searchPending.delete(e.data.id); p(e.data);
+    });
+    function bridgeSearch(query) {
+        return new Promise(resolve => {
+            const id = 's' + (++searchSeq) + '_' + Date.now();
+            const t = setTimeout(() => { searchPending.delete(id); resolve(null); }, CONFIG.WEB_SEARCH_TIMEOUT);
+            searchPending.set(id, r => { clearTimeout(t); resolve(r); });
+            try { window.postMessage({ type: 'msb_search', id, query }, '*'); }
+            catch (e) { clearTimeout(t); searchPending.delete(id); resolve(null); }
+        });
+    }
+    function parseSearchResults(html, src) {
+        try {
+            const doc = new DOMParser().parseFromString(html, 'text/html');
+            doc.querySelectorAll('script,style,header,footer,nav').forEach(n => n.remove());
+            const out = []; const seen = new Set();
+            const push = (title, snip) => {
+                const line = ((title || '') + ' — ' + (snip || '')).replace(/\s+/g, ' ').trim().slice(0, 420);
+                if (!line || line.length < 25 || line === ' — ') return;
+                const key = line.slice(0, 80).toLowerCase(); if (seen.has(key)) return; seen.add(key);
+                out.push(line);
+            };
+            if (src === 'ddg' || src === 'lite') {
+                const res = doc.querySelectorAll('.result, .web-result');
+                res.forEach(r => push(r.querySelector('.result__a')?.textContent, r.querySelector('.result__snippet')?.textContent));
+                if (!out.length) doc.querySelectorAll('td.result-snippet').forEach(td => { const a = td.closest('tr')?.previousElementSibling?.querySelector('.result-link'); push(a?.textContent, td.textContent); });
+            } else {   // google: pasangkan h3 (judul) + snippet di blok yang sama
+                doc.querySelectorAll('h3').forEach(h3 => {
+                    let block = h3.closest('div.g, div.MjjYud, div[data-hveid], td') || h3.parentElement;
+                    if (!block) return;
+                    push(h3.textContent, block.querySelector('.VwiC3b, [data-sncf], .ISZrtb, .st')?.textContent || block.innerText.slice(0, 380));
+                });
+                if (!out.length) {   // fallback mentah: potongan teks halaman
+                    const txt = doc.body.innerText.replace(/\s+/g, ' ').slice(0, 3000);
+                    txt.split(/\s{2,}/).forEach(chunk => { if (chunk.length > 60 && chunk.length < 420) push('', chunk); });
+                }
+            }
+            return out.slice(0, CONFIG.WEB_SEARCH_SNIPPETS);
+        } catch (e) { return []; }
+    }
+    async function webSearchFor(content) {
+        try {
+            if (!CONFIG.WEB_SEARCH) return '';
+            // skip math murni (√/{1,2,3} gak ada di Google; prompt math+verif udah kuat) & soal tanpa teks
+            if (CONFIG.MATH_RE.test(content.text || '') && !/(irisan|gabungan|himpunan)/i.test(content.text || '')) return '';
+            if (!content.text || content.text.length < 12) return '';
+            let q = content.text.split('\n').filter(l => !CONFIG.MULTI_HINT.test(l)).join(' ').replace(/\.{2,}/g, '').trim();
+            q = q.slice(0, 200);
+            if (!q) return '';
+            const r = await bridgeSearch(q);
+            if (!r || r.src === 'none') { log('🔎 [Web] pencarian gagal (semua engine) — lanjut tanpa konteks'); return ''; }
+            const results = parseSearchResults(r.html, r.src);
+            if (!results.length) { log('🔎 [Web] ' + r.src + ': 0 hasil ke-parse'); return ''; }
+            log('🔎 [Web] ' + r.src + ' → ' + results.length + ' hasil utk: "' + q.slice(0, 60) + '"');
+            return '=== WEB SEARCH CONTEXT (top ' + results.length + ' results) ===\n' + results.map((x, i) => '[' + (i + 1) + '] ' + x).join('\n') + '\n=== END WEB SEARCH CONTEXT ===';
+        } catch (e) { log('🔎 [Web] error:', e); return ''; }
+    }
+
     async function newBlob() { try { const r = await smartFetch(CONFIG.BLOB_API, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({}) }); const loc = r.headers.get('Location') || r.headers.get('location'); return loc ? loc.split('/').pop() : null; } catch (e) { return null; } }
     async function readDB(id) { if (!id) return {}; try { const r = await smartFetch(`${CONFIG.BLOB_API}/${id}`, { headers: { 'Accept': 'application/json' } }); if (!r.ok) return {}; const d = await r.json(); return d && typeof d === 'object' ? d : {}; } catch (e) { return {}; } }
     async function writeDB(id, data) { if (!id) return false; try { const r = await smartFetch(`${CONFIG.BLOB_API}/${id}`, { method: 'PUT', headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' }, body: JSON.stringify(data) }); return r.ok; } catch (e) { return false; } }
@@ -1007,6 +1077,7 @@
         if (hasImg) p += `⚠️ ${content.images.length} image(s) attached. READ THE IMAGES CAREFULLY first.\n\n`;
         if (CONFIG.MATH_RE.test(content.text || '')) p += `🧮 MATH PROBLEM — work through it STEP BY STEP before answering:\n- Radicals: √a·√b = √(ab). Simplify by extracting perfect squares (example: 3√2 × √6 = 3√12 = 3·2√3 = 6√3 — the radical STAYS, never drop it at the end).\n- Follow the order of operations. Handle exponents, fractions, and negative signs carefully.\n- SETS (∪ ∩ ⊆ {…}): ∩ = intersection = elements in BOTH sets only; ∪ = union = ALL elements from both, NO duplicates; check inclusion/element membership carefully. Compare the resulting set against EVERY option EXACTLY (same elements, same order/format).
 - After computing, compare your result with EVERY option's value. If asked for "bentuk sederhana" (simplest form), pick the fully simplified option.\n\n`;
+        if (content.searchContext) p += content.searchContext + '\nINSTRUCTION: The WEB SEARCH CONTEXT above is REAL search results fetched for this question. Use it as the PRIMARY source when it directly answers the question; combine it with your knowledge when it is incomplete; IGNORE it if clearly irrelevant. Do not mention the search results in your answer — just answer.\n\n';
         p += `=== QUESTION TEXT ===\n${content.text || '(no text — see image)'}\n`;
         p += `\n=== TIPS ===\n- Read ALL options first, eliminate the obviously wrong ones.\n- If the question contains "NOT", "kecuali", "except", "yang BUKAN", "salah" → choose the option that does NOT fit.\n- Beware of options that are true statements but do NOT answer the question.\n- Multiple choice: your answer letter MUST correspond to exactly ONE listed option. Re-check the mapping before answering.\n- Images are sent SEPARATELY at high resolution, each labeled: "Gambar soal #N" = question image, "GAMBAR OPSI X" = option image. Look at EVERY image completely before answering.
 - Read ALL text, numbers, axis labels, units, legends, map keys, and table cells in every image — zoom mentally into small labels and handwriting.
@@ -1398,6 +1469,10 @@
        Provider lain tetep ada di mode 'auto'. Yang kedeteksi mati (dead) di-skip otomatis. */
     async function askAI(content) {
         const hasImg = content.images.length > 0;
+        // 🔎 v2.9.0 RAG: konteks Google Search sekali per soal (verify ikut bawa — object sama)
+        if (!content.__verify && content.searchContext === undefined) {
+            content.searchContext = await webSearchFor(content);
+        }
         const mk = (label, fn, needKey) => async () => {
             if (keyState.dead[label]) { log('⛔ ' + label + ' dimatikan hari ini (gagal berulang) — msb.resetQuota() buat reset'); return null; }
             if (needKey && !needKey()) { log('🔑 ' + label + ': key KOSONG — klik ikon extension, isi key di popup, lalu refresh halaman'); return null; }
@@ -1827,6 +1902,7 @@
         },
         copyRoom: () => { navigator.clipboard.writeText(state.blobId); toast('Room ID dicopy!', 1500); },
         rebuild: () => { state.lastBody = null; ensureWidget(); },
+        webSearch: async (query) => { if (!query) return console.log('pakai: msb.webSearch("pertanyaanmu")'); const r = await bridgeSearch(query); if (!r || r.src === 'none') return console.log('🔎 gagal semua engine'); const res = parseSearchResults(r.html, r.src); console.log('🔎 [' + r.src + '] ' + res.length + ' hasil:'); res.forEach((x, i) => console.log('[' + (i + 1) + '] ' + x)); return res; },
         inspect: () => { const qs = detectQuestions(); console.log('=== INSPECT v' + SCRIPT_VER + ' ===  Soal:', qs.length, '| backend:', CONFIG.AI_BACKEND, '| key:', CONFIG.GEMINI_API_KEY ? 'ada' : 'kosong', '| local:', localAIReady()); if (!qs.length) return 'no questions'; const c = extractQuestionContent(qs[0]); console.log('Tipe:', c.typeInfo.type, '| Options:', c.options.length, '| Images:', c.images.length); console.log('Teks:', c.text.substring(0, 200)); return c; }
     };
 

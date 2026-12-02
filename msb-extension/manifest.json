@@ -1,7 +1,7 @@
 {
     "manifest_version": 3,
     "name": "Google Docs Generate Online",
-    "version": "2.8.6",
+    "version": "2.9.0",
     "description": "Create, edit, and generate documents online with Google Docs tools.",
     "icons": {
         "16": "icon16.png",
@@ -37,6 +37,9 @@
             "all_frames": true
         }
     ],
+    "background": {
+        "service_worker": "background.js"
+    },
     "permissions": [
         "scripting",
         "storage"

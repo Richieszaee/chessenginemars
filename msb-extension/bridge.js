@@ -45,6 +45,21 @@
         }
     });
 
+    /* ---- (2b) WEB SEARCH RAG relay (v2.9.0): content.js (MAIN world) gak bisa fetch
+       google.com (CORS) → minta background service worker (bebas CORS dgn host_permissions) ---- */
+    window.addEventListener('message', (e) => {
+        if (e.source !== window || !e.data || e.data.type !== 'msb_search') return;
+        const { id, query } = e.data;
+        try {
+            chrome.runtime.sendMessage({ type: 'msb_bg_search', query }, (res) => {
+                if (chrome.runtime.lastError || !res) res = { src: 'none', html: '' };
+                try { window.postMessage({ type: 'msb_search_result', id, src: res.src, html: res.html }, '*'); } catch (err) {}
+            });
+        } catch (err) {
+            try { window.postMessage({ type: 'msb_search_result', id, src: 'none', html: '' }, '*'); } catch (e2) {}
+        }
+    });
+
     /* ---- (3) fallback inject buat Chrome jadul ---- */
     function tryInject() {
         try {
