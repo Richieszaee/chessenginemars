@@ -1,12 +1,12 @@
 /* ============================================================
-   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v2.8.5
+   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v2.8.6
    Content script world:MAIN. Key diisi lewat POPUP (chrome.storage
    → bridge.js → postMessage) — berlaku di semua situs.
-   v2.8.5 MODEL EXPANSION: Groq 7 model — Scout/Maverick (vision)
-   + llama-3.3-70b-versatile (teks terpintar, fallback 429) +
-   deepseek-r1-distill (reasoning/math) + kimi-k2 (1T MoE) +
-   compound-mini + qwen3-32b (id lama qwen3.8-27b 404 → fix).
-   Llama-3.3: deterministic + self-check, tanpa reasoning_effort.
+   v2.8.6 SMART-FIRST: soal teks dicoba ke model TERPINTAR dulu —
+   llama-3.3-70b (terpintar Groq, format rapi) → Kimi K2 (1T MoE,
+   skor naik 15→70) → Maverick/Scout (vision) → qwen → R1 → dsb.
+   Kimi K2 dgn self-check + temp 0.05; DeepSeek R1 reasoning_format
+   hidden (jawaban bersih, parse gak rusak).
    ============================================================ */
 
 
@@ -466,7 +466,7 @@
 
         /* ---- Backend gratis pengganti Pollinations (semua OpenAI-compatible, key GRATIS) ---- */
         GROQ_API_KEY: '',              // ⭐ UTAMA: GRATIS https://console.groq.com/keys — gpt-oss-120b: 1.000 req/hari, 30/menit, tanpa kartu
-        GROQ_MODELS: ['meta-llama/llama-4-scout-17b-16e-instruct', 'meta-llama/llama-4-maverick-17b-128e-instruct', 'llama-3.3-70b-versatile', 'deepseek-r1-distill-llama-70b', 'kimi-k2-instruct', 'groq/compound-mini', 'qwen/qwen3-32b'],   /* 🆕 v2.8.5 +3 model: llama-3.3-70b-versatile (teks TERPINTAR Groq — fallback saat Scout/Maverick 429), deepseek-r1-distill-llama-70b (reasoning/math terkuat), kimi-k2-instruct (1T MoE 262K ctx); id qwen3.8-27b → qwen3-32b (id lama 404). 🚫 gpt-oss (v2.6.5). Scout/Maverick tetap duluan: satu2nya vision. Model text-only otomatis dilewati kalau soal ada gambar. */
+        GROQ_MODELS: ['llama-3.3-70b-versatile', 'kimi-k2-instruct', 'meta-llama/llama-4-maverick-17b-128e-instruct', 'meta-llama/llama-4-scout-17b-16e-instruct', 'deepseek-r1-distill-llama-70b', 'qwen/qwen3-32b', 'groq/compound-mini'],   /* 🧠 v2.8.6 SMART-FIRST (teks): 1. llama-3.3-70b (teks terpintar+format rapi) 2. kimi-k2 (1T MoE flagship 262K) 3-4. Maverick/Scout (vision) 5. deepseek-r1-distill (math specialist, <think>=hidden) 6. qwen3-32b 7. compound-mini. Soal bergambar tetap Scout/Maverick duluan (vision). 🚫 gpt-oss (v2.6.5). */
         GROQ_VISION_MODELS: ['meta-llama/llama-4-scout-17b-16e-instruct', 'meta-llama/llama-4-maverick-17b-128e-instruct'],   // 👁️ model VISION Groq (bisa baca gambar, multimodal)
         CEREBRAS_API_KEY: '',          // GRATIS di https://cloud.cerebras.ai — 1 juta token/hari, 30 req/menit
         CEREBRAS_MODELS: ['llama-3.3-70b', 'gpt-oss-120b', 'llama3.1-8b'],
@@ -504,8 +504,8 @@
 
     /* CACHE VERSIONING: ganti logika jawaban = naikin ini → cache lama auto-dibuang
        (jawaban lama yang salah gak kepake lagi). Harus ikut versi script. */
-    const CACHE_VER = 'msb-v2.8.5';   // 🗑️ prompt MCQ/vision berubah → semua ditanya ulang
-    const SCRIPT_VER = '2.8.5';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
+    const CACHE_VER = 'msb-v2.8.6';   // 🗑️ prompt MCQ/vision berubah → semua ditanya ulang
+    const SCRIPT_VER = '2.8.6';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
 
     /* =========================================================================
        KUOTA / KEY STATE (MODE UNLIMITED)
@@ -1254,6 +1254,7 @@
         const p = name.match(/-(\d+)(?:\.(\d+))?b/);
         if (p) s += parseFloat(`${p[1]}.${p[2] || 0}`);
         if (/llama-4|maverick|scout/.test(name)) s += 20;
+        if (/kimi|k2/.test(name)) s += 55;   // 🆕 v2.8.6: Kimi K2 = flagship 1T MoE Groq → dulu skor 15 (nyaris terakhir), sekarang #2 di urutan smart-first
         if (/gpt-oss-120b|qwen|k2|deepseek/.test(name)) s += 10;
         if (/versatile|instruct|latest/.test(name)) s += 5;
         return s;
@@ -1309,7 +1310,7 @@
                     body.reasoning_effort = 'high';                                  // nalar bertahap sebelum jawab — akurasi > kecepatan
                     body.temperature = 0.05;                                         // makin deterministik
                     body.messages[0].content = body.messages[0].content + '\n\nBefore responding, silently VERIFY your answer against the question once more: does it directly answer what is asked? Then output in the required format.';
-                } else if (/llama-3\.3-70b/i.test(model)) { body.temperature = 0.05; body.messages[0].content = body.messages[0].content + '\n\nBefore responding, silently VERIFY your answer against the question once more: does it directly answer what is asked? Then output in the required format.'; } else if (!hasImg && /gpt-oss/.test(model)) body.reasoning_effort = 'medium';   // 🆕 v2.8.5: llama-3.3 kayak llama-4 (deterministik + self-check) TANPA reasoning_effort (gak disupport → 400)   // (gpt-oss udah difilter, ini sisa pengaman)
+                } else if (/llama-3\.3-70b|kimi-k2/i.test(model)) { body.temperature = 0.05; body.messages[0].content = body.messages[0].content + '\n\nBefore responding, silently VERIFY your answer against the question once more: does it directly answer what is asked? Then output in the required format.'; } else if (/deepseek-r1/i.test(model)) { body.temperature = 0.05; body.reasoning_format = 'hidden'; } else if (!hasImg && /gpt-oss/.test(model)) body.reasoning_effort = 'medium';   // 🆕 v2.8.6: R1 mikir di <think> → reasoning_format hidden biar content bersih & parse line1 gak rusak   // 🆕 v2.8.5: llama-3.3 kayak llama-4 (deterministik + self-check) TANPA reasoning_effort (gak disupport → 400)   // (gpt-oss udah difilter, ini sisa pengaman)
                 const res = await smartFetch(endpoint, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + apiKey },
