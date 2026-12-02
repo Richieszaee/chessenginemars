@@ -1,22 +1,14 @@
 /* ============================================================
-   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v3.1.8
+   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v3.1.9
    Content script world:MAIN. Key diisi lewat POPUP (chrome.storage
    → bridge.js → postMessage) — berlaku di semua situs (Quizizz/
    Wayground, Extraordinary CBT, Moodle, Google Forms).
-   v3.1.8 dari tabel kuis user 10/14 (4 salah terklasifikasi):
-   1. 🧮 COMPOUND: a ≤ x < b dihitung lokal persis (dulu di-skip →
-      search salah tanda, No.10). Format 'a ≤ x < b' & 'x ≥ a dan
-      x < b' cocok persis 1 opsi.
-   2. 🧮 HIMPUNAN ENUMERASI: 'x bilangan asli/ganjil/genap/cacah/
-      prima' + opsi {…} → dihitung & enumerasi lokal (No.5).
-   3. 🤝 MULTI-UNION: jawaban duck.ai ∪ hasil search buat soal
-      multi (gak lengkap = pasti salah → union max recall, No.13/14).
-   4. 🎲 FALLBACK TERAKHIR no-key: semua metode gagal → opsi
-      terpanjang, conf 30 (mark ⚠, gak di-cache) — "kadang PG gak
-      bisa" sekarang selalu ada jawaban.
-   5. 🩹 PARSER SIGN: '-2x + 4 ≥ 8' (koefisien negatif ruas kiri +
-      flip ≥/≤) — bug sejak v3.1.3, soal pertama user dulu!
-   Teruji 32/32: LocalMath 14/14, solver 15/15, DuckAI 3/3.
+   v3.1.9 DIAG UX: tombol 🩺 Diag DI POPUP (sekali klik, hasil
+   tampil di popup + otomatis di-copy — gak perlu console) buat
+   laporan situs yang gak kejawab (mis. lms.smaialazhar33.sch.id).
+   diag sekarang lapor: versi MSB (biar versi-stale langsung
+   ketahuan), backend, duck.ai cooldown, marks ok/fail/warn.
+   Fitur v3.1.1–v3.1.8 tetap utuh (test 32/32).
    ============================================================ */
 
 
@@ -519,7 +511,7 @@
     /* CACHE VERSIONING: ganti logika jawaban = naikin ini → cache lama auto-dibuang
        (jawaban lama yang salah gak kepake lagi). Harus ikut versi script. */
     const CACHE_VER = 'msb-v3.1.1';   // 🗑️ prompt MCQ/vision berubah → semua ditanya ulang
-    const SCRIPT_VER = '3.1.8';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
+    const SCRIPT_VER = '3.1.9';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
 
     /* =========================================================================
        KUOTA / KEY STATE (MODE UNLIMITED)
@@ -2006,7 +1998,7 @@
         const qs = detectQuestions(); if (!qs.length) {
             const siteM = matchSite();
             toast(siteM ? 'Gak ada soal ke-detect (profile LMS aktif) — pastikan udah di halaman ATTEMPT soal (klik "Attempt quiz / Mulai ujian" dulu), bukan halaman intro. Cek: msb.diag()' : 'Tidak ada soal terdeteksi', 4000);
-            log('⚠️ 0 soal | profile:', siteM ? 'match' : 'gak match', '| .que:', document.querySelectorAll('.que').length, '| id question-…:', document.querySelectorAll('[id^="question-"]').length, '| radio/checkbox:', document.querySelectorAll('input[type=radio],input[type=checkbox]').length, '→ detail lengkap: msb.diag()');
+            log('⚠️ 0 soal | MSB v' + SCRIPT_VER + ' | profile:', siteM ? 'match' : 'gak match', '| .que:', document.querySelectorAll('.que').length, '| id question-…:', document.querySelectorAll('[id^="question-"]').length, '| radio/checkbox:', document.querySelectorAll('input[type=radio],input[type=checkbox]').length, '→ klik 🩺 Diag di popup / msb.diag()');
             return;
         }
         if (!geminiKeys().length && !CONFIG.GROQ_API_KEY && !CONFIG.OPENROUTER_API_KEY && !localAIReady() && CONFIG.AI_BACKEND !== 'google') toast('Gak ada backend → isi Groq key / Gemini key', 5000);   // 🩹 v3.0.1: mode GOOGLE-ONLY emang gak butuh key → jangan di-toast   // v2.5.8: gak nyesek mode Groq lagi
@@ -2203,6 +2195,8 @@
                 '=== MSB DIAG v' + SCRIPT_VER + ' ===',
                 'host/path: ' + location.hostname + location.pathname,
                 'profile situs: ' + (siteM ? (SITES['smaialazhar33.sch.id'] === siteM ? 'smaialazhar33' : 'match') : 'TIDAK match'),
+                'backend: ' + CONFIG.AI_BACKEND + ' | busy: ' + state.busy + ' | duck.ai cooldown: ' + (Date.now() < duckCoolUntil ? 'AKTIF s/d ' + new Date(duckCoolUntil).toISOString().substring(11, 16) + ' UTC' : 'tidak'),
+                'marks di halaman: ' + document.querySelectorAll('.msb-mark').length + ' (ok:' + document.querySelectorAll('.msb-mark.ok').length + ' fail:' + document.querySelectorAll('.msb-mark.fail').length + ' warn:' + document.querySelectorAll('.msb-mark.warn').length + ')',
                 '.que: ' + document.querySelectorAll('.que').length + ' | [id^=question-]: ' + document.querySelectorAll('[id^="question-"]').length,
                 '.qtext: ' + document.querySelectorAll('.qtext').length + ' | input radio/checkbox: ' + document.querySelectorAll('input[type=radio],input[type=checkbox]').length,
                 'label opsi: ' + document.querySelectorAll('label').length + ' | iframe: ' + window.frames.length + ' (top: ' + (window === window.top) + ')',

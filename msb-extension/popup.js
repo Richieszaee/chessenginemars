@@ -78,6 +78,7 @@ async function callMSB(fnName) {
         });
         const r = results?.[0]?.result;
         if (r && r.error) show(r.error);
+        else if (typeof r === 'string') { show(r); try { await navigator.clipboard.writeText(r); show(r + '\n\n✅ Copy ke clipboard — paste ke chat'); } catch (e) {} }   // 🩺 v3.1.9: diag → tampil di popup + auto-copy
         else if (r && r.type) show(`Tipe: ${r.type} · opsi: ${r.options} · img: ${r.images}`);
         else if (fnName === 'inspect') show('Tidak ada soal terdeteksi di halaman ini');
         else show({ run: '▶ Menjawab semua soal...', undo: '↺ Jawaban dihapus', toggle: '👁 Bola di-toggle' }[fnName] || 'OK');
@@ -90,3 +91,4 @@ document.getElementById('b-run').addEventListener('click', () => { callMSB('run'
 document.getElementById('b-undo').addEventListener('click', () => { callMSB('undo'); window.close(); });
 document.getElementById('b-toggle').addEventListener('click', () => { callMSB('toggle'); window.close(); });
 document.getElementById('b-insp').addEventListener('click', () => callMSB('inspect'));
+document.getElementById('b-diag').addEventListener('click', () => callMSB('diag'));
