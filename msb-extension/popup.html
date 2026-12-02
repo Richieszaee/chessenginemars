@@ -29,7 +29,7 @@
     </style>
 </head>
 <body>
-    <div class="head">Google Docs <span>v2.8.6</span></div>
+    <div class="head">Google Docs <span>v3.0.0</span></div>
 
     <div class="sec">🔑 API Keys (sekali isi, semua situs)</div>
     <div class="keys">
@@ -44,6 +44,11 @@
             <option value="quality">🧠 QUALITY — Flash dulu → Gemma 27B → lite (paling pintar)</option>
             <option value="gemma">💎 GEMMA — Gemma 3 27B duluan (pinter, ±7000 soal/hari, vision)</option>
             <option value="fast">⚡ FAST — Flash-Lite duluan (ngebut, gak terlalu pintar)</option>
+        </select>
+        <label style="margin-top:10px">🌐 Sumber jawaban</label>
+        <select id="ai-backend" style="width:100%;padding:7px;border-radius:6px;border:1px solid #444;background:#1b1b1b;color:#eee;font-size:12px">
+            <option value="auto" selected>🤖 AI + Google Search (butuh key — paling akurat, semua tipe soal)</option>
+            <option value="google">🌐 GOOGLE ONLY — tanpa api key, jawab dari hasil Google Search (soal faktual; math &amp; soal gambar gak bisa)</option>
         </select>
     </div>
     <div id="key-status">…</div>

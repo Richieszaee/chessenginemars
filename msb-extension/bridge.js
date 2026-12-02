@@ -10,12 +10,13 @@
     /* ---- (1) key + mode sync ---- */
     function sendKeys() {
         try {
-            chrome.storage.local.get(['groq_key', 'gemini_keys', 'ai_mode'], (d) => {
+            chrome.storage.local.get(['groq_key', 'gemini_keys', 'ai_mode', 'ai_backend'], (d) => {
                 window.postMessage({
                     type: 'msb_keys',
                     groq: d.groq_key || '',
                     gemini: d.gemini_keys || [],
-                    mode: d.ai_mode || ''
+                    mode: d.ai_mode || '',
+                    backend: d.ai_backend || ''
                 }, '*');
             });
         } catch (e) { /* storage gak tersedia (mis. halaman khusus) */ }
