@@ -1,11 +1,13 @@
 /* ============================================================
-   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v2.8.1
+   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v2.8.2
    Content script world:MAIN. Key diisi lewat POPUP (chrome.storage
    → bridge.js → postMessage) — berlaku di semua situs.
-   v2.8.1 MATH SMART: ekstraksi MathJax/KaTeX (TeX mentah / MathML
-   di-linearize √(a), (a)/(b), b^e) + pangkat unicode → ^2. Prompt
-   MATH khusus (akar: 3√2×√6=3√12=6√3, radical jangan dibuang) +
-   soal math WAJIB verifikasi silang walau confidence tinggi.
+   v2.8.2 MOODLE SMART: deteksi Moodle UNIVERSAL (path /mod/quiz/,
+   body page-mod-quiz, DOM .que+.qtext — LMS sekolah domain bebas),
+   teks soal diambil .qtext ASLI + sampah UI ("Pertanyaan 1/Belum
+   dijawab/Tandai soal/Pilih satu") dibuang → AI gak baca sampah.
+   Label opsi radio fallback aria + kontainer; radio gak dibuang
+   sembarangan (huruf opsi gak geser).
    ============================================================ */
 
 
@@ -503,8 +505,8 @@
 
     /* CACHE VERSIONING: ganti logika jawaban = naikin ini → cache lama auto-dibuang
        (jawaban lama yang salah gak kepake lagi). Harus ikut versi script. */
-    const CACHE_VER = 'msb-v2.8.1';   // 🗑️ prompt MCQ/vision berubah → semua ditanya ulang
-    const SCRIPT_VER = '2.8.1';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
+    const CACHE_VER = 'msb-v2.8.2';   // 🗑️ prompt MCQ/vision berubah → semua ditanya ulang
+    const SCRIPT_VER = '2.8.2';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
 
     /* =========================================================================
        KUOTA / KEY STATE (MODE UNLIMITED)
@@ -582,6 +584,12 @@
         return lin(n).replace(/\s+/g, ' ').trim();
     }
     function cleanText(s) { return fixMathChars((s || '').replace(/\s+/g, ' ').trim()); }
+    /* 🎓 v2.8.2: buang SAMPAH UI Moodle dari teks soal — "Pertanyaan 1", "Belum dijawab",
+       "Poin maksimum: 1,00", "Tandai soal", "Pilih satu", dsb. Dulu ini ikut dikirim ke AI
+       → AI baca sampah → jawaban ngawur. Frasa instruksi soal gak disentuh. */
+    function cleanMoodleNoise(t) {
+        return (t || '').replace(/\b(pertanyaan\s+\d+\b|soal\s+\d+\s+dari\s+\d+|belum\s+dijawab|dijawab\s+(benar|salah|sebagian)|belum\s+dipromo?ti|belum\s+dicoba|jawaban\s+anda\s+(benar|salah)|out\s+of\s+[\d.,]+|tandai\s+soal|poin\s+maksimum\s*[:\-]?\s*[\d.,]+|poin\s+\d+|bagian\s+ini|pilih\s+satu\b|pilih\s+semua\s+yang\s+benar\s+dengan\s+menandai|kata\s+kunci|status\s*[:\-]\s*\w+|umpan\s+balik|clear\s+my\s+choice|not\s+yet\s+answered|mark\s+question|question\s+\d+\b)/gi, '').replace(/\s{2,}/g, ' ').trim();
+    }
     /* matchSite — hostname dulu, lalu penanda KONTEN (utk Extraordinary CBT dkk yg
        domain-nya bebas per-sekolah). Hasil positif di-cache biar gak scan terus. */
     let siteCache = null;
@@ -592,6 +600,13 @@
         try {
             const marker = document.body ? (document.body.innerText || '').slice(0, 4000) : '';
             if (/extraordinary[\s_-]*cbt/i.test(marker) || /shellrean/i.test(marker)) return (siteCache = SITES['extraordinary-cbt']);
+        } catch (e) {}
+        // 🎓 v2.8.2: Moodle UNIVERSAL — LMS sekolah domain-nya beda2 (e-learning.xxx.sch.id, lms.xxx.ac.id
+        //    gak ada kata "moodle") → kenali dari path quiz, class body, atau struktur DOM .que+.qtext.
+        try {
+            const bp = location.pathname || '';
+            const bc = document.body ? (document.body.className || '') : '';
+            if (/\/mod\/quiz\//.test(bp) || /(^|\s)page-mod-quiz/.test(bc) || (q('.que') && q('.que .qtext'))) return (siteCache = SITES['moodle']);
         } catch (e) {}
         return null;
     }
@@ -706,7 +721,7 @@
     }
     function getQuestionText(root) {
         const site = matchSite();
-        if (site && site.questionTextSel) { const t = q(site.questionTextSel, root); if (t) return cleanText(t.innerText); }
+        if (site && site.questionTextSel) { const t = q(site.questionTextSel, root); const tt = t ? cleanText(t.innerText) : ''; if (tt) return tt; }   // 🩹 v2.8.2: qtext KOSONG → jangan balikin '' — lanjut ke jalur generik
         // 📖 SOAL PANJANG (v2.5.2): ambil TEKS PENUH root dulu (minus opsi/input/icon) —
         //    dulu loop kandidat berhenti di paragraf pertama → AI cuma nerima pembuka doang → ngawur.
         const clone = root.cloneNode(true);
@@ -722,7 +737,11 @@
         });
         clone.querySelectorAll('script[type*="math/tex"]').forEach(sc => { sc.parentNode.replaceChild(document.createTextNode(' ' + (sc.textContent || '') + ' '), sc); });
         clone.querySelectorAll('input,select,textarea,button,[class*="option" i],[class*="answer" i],[role="radio"],[role="checkbox"],svg,img,[class*="icon" i],[class*="timer" i],[class*="badge" i]').forEach(n => n.remove());
-        const full = cleanText(clone.innerText);
+        // 🎓 v2.8.2: root punya .qtext (struktur Moodle, profil belum kena) → pakai LANGSUNG.
+        //    Dulu teks = seluruh .que termasuk "Belum dijawab / Tandai soal / Pilih satu" → AI baca sampah → ngawur.
+        const qtEl = q('.qtext', root) || qa('[class*="qtext" i]', root)[0];
+        if (qtEl) { const qt = cleanText(qtEl.innerText); if (qt.length > 5) return qt; }
+        const full = cleanMoodleNoise(cleanText(clone.innerText));
         if (full.length > 5) return full;
         const cands = qa('[class*="question-text" i],[class*="questionText" i],[class*="prompt" i],[class*="stem" i],[class*="qtext" i],h1,h2,h3,h4,p,[role="heading"]', root);
         for (const c of cands) { const txt = cleanText(c.innerText); if (txt.length > 5) return txt; }
@@ -737,9 +756,14 @@
     }
     function getLabelText(input, qEl) {
         let label = input.id ? qEl.querySelector(`label[for="${input.id}"]`) : null;
+        if (!label) { const lb = input.getAttribute && input.getAttribute('aria-labelledby'); if (lb) { const t2 = document.getElementById(lb.split(/\s+/)[0]); if (t2) return (t2.innerText || '').trim().replace(/\s+/g, ' '); } }   // 🎓 v2.8.2
+        const ar = input.getAttribute && input.getAttribute('aria-label'); if (ar) return ar.trim();   // 🎓 v2.8.2
         if (!label) label = input.closest('label'); if (!label) label = input.parentElement; if (!label) return '';
         const clone = label.cloneNode(true); clone.querySelectorAll('input,select,textarea').forEach(n => n.remove());
-        return clone.innerText.trim().replace(/\s+/g, ' ');
+        const tx = clone.innerText.trim().replace(/\s+/g, ' ');
+        if (tx) return tx;
+        try { const cont = input.closest('.r0,.r1,.r2,.r3,.r4,.r5,.r6,li,td,div[class*="option" i],div[class*="answer" i]'); if (cont) { const c2 = cont.cloneNode(true); c2.querySelectorAll('input,select,textarea').forEach(n => n.remove()); const t3 = (c2.innerText || '').trim().replace(/\s+/g, ' '); if (t3) return t3; } } catch (e) {}   // 🎓 v2.8.2: fallback kontainer opsi (.r0/dll) — label kosong bukan akhir dunia
+        return '';
     }
     function getOptionText(el, root) {
         if (!el) return '';
@@ -751,7 +775,7 @@
     }
     function isPlaceholderOption(text) { if (!text) return true; const t = text.trim().toLowerCase(); if (t === '') return true; return /^(choose|pilih|select|--|\.\.\.)/i.test(t); }
     function detectQuestionType(root) {
-        const radios = qa('input[type="radio"]:not([disabled])', root).filter(r => getOptionText(r, root).length > 0);
+        const radios = qa('input[type="radio"]:not([disabled])', root).filter(r => { const t = getOptionText(r, root); return (t && t.length > 0) || r.getAttribute('aria-label') || r.getAttribute('aria-labelledby'); });   // 🩹 v2.8.2: radio ber-aria gak dibuang — dulu filter teks doang → radio hilang → HURUF OPSI GESER → AI bilang "c" yang keklik opsi lain!
         const checks = qa('input[type="checkbox"]:not([disabled])', root).filter(c => getOptionText(c, root).length > 0);
         const selects = qa('select:not([disabled])', root).filter(sel => Array.from(sel.options).some(o => o.textContent.trim() && !isPlaceholderOption(o.textContent)));
         // 🔗 v2.5.8: PAKAI collectOptions (sumber sama dgn pencari soal — termasuk heuristik
