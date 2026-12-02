@@ -1,17 +1,28 @@
 /* ============================================================
-   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v3.2.1
+   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v3.2.2
    Content script world:MAIN. Key diisi lewat POPUP (chrome.storage
    → bridge.js → postMessage) — berlaku di semua situs (Quizizz/
    Wayground, Extraordinary CBT, Moodle, Google Forms).
-   v3.2.1 ENSEMBLE (dari user: "gak bener jawabannya" di mode
-   keyless): jawaban duck.ai TIDAK dipakai mentah-mentah — dicek
-   silang dgn bukti search: SEPAKAT → confidence 88; BEDA → pakai
-   yang buktinya jauh lebih kuat (evidence unik / skor >= 6 & 2x);
-   search gak punya bukti → tetap DuckAI. Model duck.ai di-reorder
-   terpintar dulu (Llama-3.3-70B-Turbo; gpt-4o-mini kecil sering
-   salah nalar). Tombol 🗑️ Bersihkan cache jawaban di popup
-   (jawaban salah yang ke-cache bikin salah terus).
-   Test 35/35 PASS (solver 18, LocalMath 14, DuckAI 3).
+   v3.2.2 CLOZE/MATCHING + AI PINTAR (dari user: quiz-nya ada tipe
+   MC DAN "choose"/dropdown):
+   1. 🧩 CLOZE: dropdown inline di tengah .qtext → semua blank
+      terdeteksi dgn opsi masing-masing + konteks prev/next, teks
+      soal bertanda [1][2]; dulu cuma select pertama, blank lain
+      TAK TERJAWAB.
+   2. 🧩 MATCHING: dropdown per-baris tabel (jodohkan) → sama.
+   3. 🧩 PROMPT per-blank: [BLANK N] + konteks + Choices → output
+      "1: <pilihan persis>" per baris; apply via setNativeSelect
+      fuzzy-match ≥70 utk SEMUA dropdown.
+   4. 🧠 PROMPT PINTAR utk semua tipe: "ANALISIS:" 1-2 kalimat
+      alasan dulu → baru "JAWABAN: <huruf>" + "CONFIDENCE:" (CoT
+      terbukti naikkan akurasi Llama/qwen); parser ambil baris
+      JAWABAN terakhir (format lama tetap diterima); tips kaidah
+      bahasa Indonesia utk soal "bagian mana/jenis paragraf".
+   5. 🧩 cloze/matching = AI-only (search per-blank gak akurat);
+      prefix "JAWABAN:" dibuang sebelum apply (kata 'JAWABAN'
+      nyemprot deteksi huruf opsi!).
+   Test 51/51 PASS (parse 8, solver 18, LocalMath 14, DuckAI 3,
+   cloze/matching jsdom 8).
    ============================================================ */
 
 
@@ -514,7 +525,7 @@
     /* CACHE VERSIONING: ganti logika jawaban = naikin ini → cache lama auto-dibuang
        (jawaban lama yang salah gak kepake lagi). Harus ikut versi script. */
     const CACHE_VER = 'msb-v3.1.1';   // 🗑️ prompt MCQ/vision berubah → semua ditanya ulang
-    const SCRIPT_VER = '3.2.1';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
+    const SCRIPT_VER = '3.2.2';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
 
     /* =========================================================================
        KUOTA / KEY STATE (MODE UNLIMITED)
@@ -815,6 +826,15 @@
         if (radios.length >= 2) return { type: 'radio', multi: isMulti, options: build(radios), inputEl: null, selectEl: null };   // 🐛 v2.7.5: soal multi-jawaban yang di-render RADIO tetap dianggap multi → AI diminta SEMUA huruf, applyAnswer ngeklik semuanya (dulu cuma 1!)
         if (divOpts.length >= 2) return { type: isMulti ? 'checkbox' : 'radio', multi: isMulti, options: build(divOpts), inputEl: null, selectEl: null };
         if (selects.length >= 1) {
+            const qtextEl = q('.qtext', root);
+            const inlineN = qtextEl ? selects.filter((s2) => qtextEl.contains(s2)).length : 0;
+            if (inlineN >= 1 || selects.length >= 2) {   // 🧩 v3.2.2 CLOZE/MATCHING: beberapa dropdown, tiap blank opsi sendiri (dulu cuma select pertama → blank lain TAK TERJAWAB — tipe "choose" di quiz user!)
+                const dropdowns = selects.map((sel2, i) => {
+                    const selOpts = Array.from(sel2.options).filter(o => o.textContent.trim() && !isPlaceholderOption(o.textContent)).map(o => ({ text: o.textContent.trim(), value: o.value }));
+                    return { idx: i + 1, letter: String(i + 1), text: 'Dropdown ' + (i + 1), el: sel2, input: null, selectEl: sel2, options: selOpts.map((o, j) => ({ idx: j, letter: String.fromCharCode(97 + j), text: o.text, el: sel2, input: null })) };
+                }).filter((d) => d.options.length >= 1);
+                if (dropdowns.length >= 1) return { type: inlineN >= 1 ? 'cloze' : 'matching', multi: false, cloze: true, dropdowns, options: dropdowns, inputEl: null, selectEl: dropdowns[0].el };
+            }
             const sel = selects[0]; const opts = Array.from(sel.options).filter(o => o.textContent.trim() && !isPlaceholderOption(o.textContent)).map(o => ({ text: o.textContent.trim(), value: o.value }));
             return { type: 'select', multi: false, options: opts.map((o, i) => ({ idx: i, letter: String.fromCharCode(97 + i), text: o.text, el: sel, input: null })), inputEl: null, selectEl: sel };
         }
@@ -826,6 +846,35 @@
         const root = entry && entry.root ? entry.root : (entry || document.body);   // 🔗 v2.5.9: terima {root, srcOptions} ATAU root polos
         const result = { text: '', images: [], typeInfo: null, options: [] };
         result.typeInfo = detectQuestionType(root); result.text = getQuestionText(root); result.options = result.typeInfo.options;
+        if (result.typeInfo.cloze && result.typeInfo.dropdowns && result.typeInfo.dropdowns.length) {   // 🧩 v3.2.2: teks dgn penanda [1][2] + konteks prev/next tiap dropdown
+            const srcQ = q('.qtext', root) || root;
+            const cl = srcQ.cloneNode(true);
+            cl.querySelectorAll('select').forEach((s3, i) => { const ph = document.createElement('span'); ph.textContent = ' [' + (i + 1) + '] '; if (s3.parentNode) s3.parentNode.replaceChild(ph, s3); });
+            cl.querySelectorAll('.msb-mark, .msb-mark *, img, svg, input, button').forEach(n => n.remove());
+            const t4 = (((cl.innerText !== undefined ? cl.innerText : (cl.textContent || '')) + '').replace(/\s+/g, ' ') || '').trim();
+            if (t4.length >= 12) result.text = t4;
+            result.typeInfo.dropdowns.forEach((d) => {
+                const selEl = d.el || d.selectEl; let prev = '', next = '';
+                let node = selEl && selEl.previousSibling;
+                while (node && prev.length < 120) {
+                    if (node.nodeType === 3 && node.textContent && node.textContent.trim()) { prev = node.textContent.trim().replace(/\s+/g, ' ') + ' ' + prev; break; }
+                    if (node.nodeType === 1 && !(node.contains && node.contains(selEl))) { const t5 = ((node.innerText !== undefined ? node.innerText : (node.textContent || '')) + '').trim(); if (t5) { prev = t5.replace(/\s+/g, ' ') + ' ' + prev; break; } }
+                    node = node.previousSibling;
+                }
+                let n2 = selEl && selEl.nextSibling;
+                while (n2 && next.length < 120) {
+                    if (n2.nodeType === 3 && n2.textContent && n2.textContent.trim()) { next += ' ' + n2.textContent.trim().replace(/\s+/g, ' '); break; }
+                    if (n2.nodeType === 1 && !(n2.contains && n2.contains(selEl))) { const t6 = ((n2.innerText !== undefined ? n2.innerText : (n2.textContent || '')) + '').trim(); if (t6) { next += ' ' + t6.replace(/\s+/g, ' '); break; } }
+                    n2 = n2.nextSibling;
+                }
+                const cont = selEl && selEl.closest ? selEl.closest('td, li, th, dt, dd') : null;   // 🧩 v3.2.2: matching/tabel — select dlm td sendiri → konteks = sel td sebelumnya ("Kucing | [dropdown]")
+                if (cont) {
+                    if (!prev && cont.previousElementSibling) { const t7 = ((cont.previousElementSibling.innerText !== undefined ? cont.previousElementSibling.innerText : (cont.previousElementSibling.textContent || '')) + '').trim(); if (t7) prev = t7.replace(/\s+/g, ' '); }
+                    if (!next && cont.nextElementSibling) { const t8 = ((cont.nextElementSibling.innerText !== undefined ? cont.nextElementSibling.innerText : (cont.nextElementSibling.textContent || '')) + '').trim(); if (t8) next = t8.replace(/\s+/g, ' '); }
+                }
+                d.prev = prev.trim().substring(0, 120); d.next = next.trim().substring(0, 120);
+            });
+        }
         // 🔗 v2.5.9: opsi yang MENANGKAP root ini pas deteksi awal → dipakai LANGSUNG.
         //    Dulu di-deteksi ulang pakai jalur berbeda yang bisa gagal → "Options: 0" selamanya.
         if ((!result.typeInfo.options || !result.typeInfo.options.length) && entry && entry.srcOptions && entry.srcOptions.length) {
@@ -860,7 +909,7 @@
         }
         // 📖 v2.5.7: teks soal = root asli MINUS elemen opsi (dulu teks opsi ikut nempel di
         //    teks soal → AI baca dobel → jawabannya keliatan random). Teks penuh tetap dipakai.
-        if (result.options && result.options.length) {
+        if (result.options && result.options.length && !result.typeInfo.cloze) {   // 🧩 v3.2.2: cloze JANGAN strip — teks dropdown adalah bagian kalimat
             try {
                 const optTexts = result.options.map(o => norm(((o.el || o.input) && (o.el || o.input).innerText) || o.text || ''));
                 const c2 = textRoot.cloneNode(true);
@@ -1113,33 +1162,41 @@
 - After computing, compare your result with EVERY option's value. If asked for "bentuk sederhana" (simplest form), pick the fully simplified option.\n\n`;
         if (content.searchContext) p += content.searchContext + '\nINSTRUCTION: The WEB SEARCH CONTEXT above is REAL search results fetched for this question. Use it as the PRIMARY source when it directly answers the question; combine it with your knowledge when it is incomplete; IGNORE it if clearly irrelevant. Do not mention the search results in your answer — just answer.\n\n';
         p += `=== QUESTION TEXT ===\n${content.text || '(no text — see image)'}\n`;
-        p += `\n=== TIPS ===\n- Read ALL options first, eliminate the obviously wrong ones.\n- If the question contains "NOT", "kecuali", "except", "yang BUKAN", "salah" → choose the option that does NOT fit.\n- Beware of options that are true statements but do NOT answer the question.\n- Multiple choice: your answer letter MUST correspond to exactly ONE listed option. Re-check the mapping before answering.\n- Images are sent SEPARATELY at high resolution, each labeled: "Gambar soal #N" = question image, "GAMBAR OPSI X" = option image. Look at EVERY image completely before answering.
+        p += `\n=== TIPS ===\n- Read ALL options first, eliminate the obviously wrong ones.\n- If the question contains "NOT", "kecuali", "except", "yang BUKAN", "salah" → choose the option that does NOT fit.\n- Beware of options that are true statements but do NOT answer the question.
+- Soal teori bahasa/struktur teks Indonesia (jenis paragraf, "bagian mana", ide pokok, kalimat efektif): pakai DEFINISI kaidah yang diminta soal, bukan kemiripan kata permukaan.\n- Multiple choice: your answer letter MUST correspond to exactly ONE listed option. Re-check the mapping before answering.\n- Images are sent SEPARATELY at high resolution, each labeled: "Gambar soal #N" = question image, "GAMBAR OPSI X" = option image. Look at EVERY image completely before answering.
 - Read ALL text, numbers, axis labels, units, legends, map keys, and table cells in every image — zoom mentally into small labels and handwriting.
 - GRAPHS: identify the axes, their scale/units, and the plotted values. MAPS: read place labels, symbols, and the legend. TABLES: read row AND column headers before matching cells. DIAGRAMS/GEOMETRY: note side lengths, angles, and markings.
 - If an image is attached, base your answer on what is VISIBLE in the image, combined with the question text.
 - OPTIONS MAY BE IMAGES: option images are attached labeled "GAMBAR OPSI A", "GAMBAR OPSI B", ... IN ORDER. Compare them visually and answer with the LETTER of the correct one.`;
-        const strictTail = `\n\n=== OUTPUT FORMAT (STRICT) ===\nLine 1: ONLY the answer (letter or exact choice text) — NOTHING else on this line\nLine 2: confidence as a number 0-100\nLine 3: one short reason\nRules: NO greeting, NO explanation before line 1, NO markdown (**, *, backticks), NO "Answer:" prefix. Start line 1 directly with the answer.\n`;
+        const strictTail = `\n\n=== OUTPUT FORMAT (STRICT) ===\nLine 1: "ANALISIS:" + 1-2 kalimat SINGKAT alasan memilih (kenapa opsi ini yang benar & opsi terdekat gugur)\nLine berikutnya: "JAWABAN:" + HANYA jawaban (huruf opsi — atau teks pilihan PERSIS utk dropdown) — tanpa teks lain di baris itu\nBaris terakhir: "CONFIDENCE: <0-100>"\nRules: NO sapaan, NO markdown (**, *, backticks). Contoh PERSIS:\nANALISIS: Ibu kota Jawa Barat faktualnya Bandung; Semarang itu ibu kota Jawa Tengah.\nJAWABAN: a\nCONFIDENCE: 95\n`;
         if (t.type === 'radio' || t.type === 'div') {
             p += `\n=== TYPE: SINGLE CHOICE — pick exactly ONE ===\nOPTIONS:\n`;
             t.options.forEach(o => p += `${o.letter}. ${o.text || (o.imageSrc ? "[GAMBAR - lihat gambar terlampir]" : "")}\n`);
-            p += `\nExample output for option b:\nb\n90\nBecause option b matches the fact.`;
             p += strictTail;
         } else if (t.type === 'checkbox') {
             p += `\n=== TYPE: MULTIPLE ANSWERS — pick ALL correct ===\nOPTIONS:\n`;
             // (cabang multi-rendered-as-radio ditangani di bawah)
             t.options.forEach(o => p += `${o.letter}. ${o.text || (o.imageSrc ? "[GAMBAR - lihat gambar terlampir]" : "")}\n`);
-            p += `\nExample output for options b and d:\nb, d\n85\nBecause b and d are correct.`;
             p += strictTail;
         } else if (t.type === 'radio' && t.multi) {
             // 🐛 v2.7.5: multi-jawaban yang di-render radio — tetap minta SEMUA huruf
             p += `\n=== TYPE: MULTIPLE ANSWERS (rendered as radio buttons, but MULTIPLE answers are correct) — output ALL correct letters, comma separated ===\nOPTIONS:\n`;
             t.options.forEach(o => p += `${o.letter}. ${o.text || (o.imageSrc ? "[GAMBAR - lihat gambar terlampir]" : "")}\n`);
-            p += `\nExample output for options a, b and c:\na, b, c\n85\nBecause a, b and c are all correct.`;
             p += strictTail;
+        } else if (t.type === 'cloze' || t.type === 'matching') {   // 🧩 v3.2.2
+            p += `\n=== TYPE: ${t.type === 'cloze' ? 'CLOZE — ISI SEMUA BLANK/DROPDOWN' : 'MATCHING — JODOHKAN SEMUA ITEM'} ===\n`;
+            p += `Teks soal (blank ditandai [1], [2], ...):\n${content.text || '(lihat konteks di bawah)'}\n`;
+            (t.dropdowns || []).forEach((d) => {
+                p += `\n[BLANK ${d.idx}]\n`;
+                if (d.prev) p += `  Konteks sebelum: "...${d.prev}"\n`;
+                if (d.next) p += `  Konteks sesudah: "${d.next}..."\n`;
+                p += `  Choices: ${d.options.map(o => '"' + o.text + '"').join(' | ')}\n`;
+            });
+            p += `\nOUTPUT FORMAT (STRICT) — SATU BARIS PER BLANK, urut:\n1: <pilihan PERSIS dari Choices blank 1>\n2: <pilihan PERSIS dari Choices blank 2>\n...dst...\nCONFIDENCE: <0-100>\nRules: teks pilihan HARUS persis salah satu dari Choices blank itu (copy exact, termasuk tanda bacanya). NO markdown, NO penjelasan.\n`;
         } else if (t.type === 'select') {
             const opts = t.options.map(o => o.text);
             p += `\n=== TYPE: DROPDOWN — pick exactly ONE ===\nChoices:\n`; opts.forEach((o, i) => p += `${String.fromCharCode(97 + i)}. ${o}\n`);
-            p += `\nLine 1 must be the EXACT choice text (copy it exactly, including quotes if any).` + strictTail;
+            p += `\nJAWABAN harus teks pilihan PERSIS (copy exact, termasuk tanda baca/kutip).` + strictTail;
         } else if (t.type === 'text') {
             p += `\n=== SHORT ANSWER ===\nLine 1 = the answer only (short, no sentence).` + strictTail;
         } else if (t.type === 'textarea') {
@@ -1150,15 +1207,29 @@
         if (content.__verify) p += `\n\n=== VERIFICATION TASK ===\nAnother assistant answered: "${content.__verify}". Independently RE-CHECK the question. If that answer is correct, reply with the SAME answer. If it is wrong, reply with the CORRECTED answer. Be decisive.\n`;
         return p;
     }
-    function parseAIResponse(rawText) {
+    function parseAIResponse(rawText, typeInfo) {   // 🧩 v3.2.2: terima typeInfo (cloze/matching di-parse per-blank)
         // buang blok reasoning <think> (gpt-oss/qwen) + markdown bold/italic/backtick
         let t = String(rawText || '').replace(/<think>[\s\S]*?<\/think>/gi, '').replace(/\*\*/g, '').replace(/(^|[^*])\*([^*]+)\*/g, '$1$2').replace(/`/g, '').trim();
         let answer = '', confidence = 50, reasoning = '';
         const lines = t.split('\n').map(l => l.trim()).filter(l => l); if (!lines.length) return { error: 'empty' };
         const ansPrefixRe = /^(?:final\s*answer|answer|jawaban|jawab|the answer is|pilihan|option|opsi)\s*[:\-]?\s*/i;
         const optLineRe = /^([a-hA-H])\s*[\.\)\:\-]\s*\S+/;
-        // 1) baris yang eksplisit bilang "answer/jawaban: ..."
-        for (const l of lines.slice(0, 10)) { if (ansPrefixRe.test(l)) { answer = l.replace(ansPrefixRe, '').trim(); break; } }
+        const isCloze = !!(typeInfo && (typeInfo.type === 'cloze' || typeInfo.type === 'matching' || typeInfo.cloze));
+        if (isCloze) {   // 🧩 v3.2.2: jawaban cloze = "1: teks\n2: teks" (baris) ATAU "1: a, 2: b" (1 baris)
+            const parts = {};
+            { const re2 = /(\d+)\s*[:.)]\s*([^0-9\n]+?)(?=\s*\d+\s*[:.)]|$)/g; const one = lines.join(' ').replace(/,?\s*confidence\s*[:\-]\s*\d{0,3}\s*%?/gi, ''); let m3; while ((m3 = re2.exec(one))) { const v = m3[2].trim().replace(/^["'`]+|["'`]+$/g, '').replace(/[,;.]+$/, '').trim(); if (v) parts[parseInt(m3[1], 10)] = v; } }   // 🧩 v3.2.2: multi-blank (1 baris ATAU multi-baris) — frasa CONFIDENCE dibuang SEBELUM regex (dulu nempel di blank terakhir → blank hilang)
+            if (!Object.keys(parts).length) { lines.forEach((l) => { const m = l.match(/^(\d+)\s*[:.)]\s*(.+)$/); if (m) parts[parseInt(m[1], 10)] = m[2].trim().replace(/^["'`]+|["'`]+$/g, ''); }); }
+            if (!Object.keys(parts).length) return { error: 'empty' };
+            for (const l of lines) { const mc = l.match(/confidence\s*[:\-]?\s*(\d{1,3})/i); if (mc) { confidence = Math.min(100, parseInt(mc[1])); break; } }
+            const maxIdx = Math.max.apply(null, Object.keys(parts).map(Number));
+            const answerC = Array.from({ length: maxIdx }, (_, k) => (k + 1) + ': ' + (parts[k + 1] || '')).join('\n');
+            log('🧩 parse cloze/matching:', Object.keys(parts).length, '/', maxIdx, 'blank terisi');
+            return { answer: answerC, confidence, reasoning: '' };
+        }
+        // 1) baris yang eksplisit bilang "answer/jawaban: ..." — AMBIL TERAKHIR (dulu first-match; kini ANALISIS muncul sebelum JAWABAN)
+        { let lastPref = -1;
+          for (let li = 0; li < Math.min(lines.length, 25); li++) { const cand = lines[li].replace(ansPrefixRe, '').trim(); if (lines[li] !== cand && cand.length <= 80) { answer = cand; lastPref = li; } }
+          if (lastPref >= 0) { const rest = lines.filter((l, ii) => ii !== lastPref && !/^(jawaban|answer|final answer|confidence)\s*[:\-]/i.test(l) && l !== answer).join(' '); reasoning = rest.substring(0, 200); } }
         // 2) baris pertama yang berpola opsi "b. teks" / "c) teks" (ABAIKAN baris pembuka obrolan)
         if (!answer) { for (const l of lines.slice(0, 10)) { if (optLineRe.test(l)) { answer = l; break; } } }
         // 3) baris pertama yang cuma huruf ("b")
@@ -1169,7 +1240,7 @@
         // confidence: cari kata "confidence" dulu; kalau gak ada, angka 0-100 di baris ke-2/3 (hindari tahun/angka teks)
         for (const l of lines.slice(0, 8)) { const mc = l.match(/confidence\s*[:\-]?\s*(\d{1,3})/i); if (mc) { confidence = Math.min(100, parseInt(mc[1])); break; } }
         if (confidence === 50) { for (let i = 1; i < Math.min(lines.length, 4); i++) { const m = lines[i].match(/^(\d{1,3})\s*%?$/); if (m && parseInt(m[1]) <= 100) { confidence = parseInt(m[1]); break; } } }
-        reasoning = lines.slice(2).join(' ').substring(0, 200); if (answer.length > 2000) answer = answer.substring(0, 2000);
+        if (!reasoning) reasoning = lines.slice(2).join(' ').substring(0, 200); if (answer.length > 2000) answer = answer.substring(0, 2000);
         return { answer, confidence, reasoning };
     }
 
@@ -1286,7 +1357,7 @@
                     }
                     geminiModelCache = model; geminiKeyIdx = i + 1;   // ✅ key berikutnya mulai dari sini (beban merata)
                     log('✅ Model aktif:', model, '| key#' + (i + 1));
-                    const parsed = parseAIResponse(text); if (parsed.error) return parsed;
+                    const parsed = parseAIResponse(text, content && content.typeInfo); if (parsed.error) return parsed;
                     return { ...parsed, model: 'gemini:' + model };
                 } catch (e) { lastErr = `${model}: ${String(e).slice(0, 80)}`; log('❌', lastErr); }
             }
@@ -1338,7 +1409,7 @@
                 const text = json?.choices?.[0]?.message?.content || '';
                 if (!text.trim()) { lastErr = `${model}: balikan kosong`; log('⚠️', lastErr); continue; }
                 openRouterModelsCache = [model];   // ✅ cache model yang jalan
-                const parsed = parseAIResponse(text); if (parsed.error) return parsed;
+                const parsed = parseAIResponse(text, content && content.typeInfo); if (parsed.error) return parsed;
                 return { ...parsed, model: 'openrouter:' + model };
             } catch (e) { lastErr = `${model}: ${String(e).slice(0, 80)}`; log('❌', lastErr); }
         }
@@ -1435,7 +1506,7 @@
                 const text = json?.choices?.[0]?.message?.content || ''; consec429 = 0;
                 if (!text.trim()) { lastErr = `${model}: kosong`; log('⚠️', lastErr); continue; }
                 providerModelCaches[name] = [model];   // ✅ model terbukti jawab — pakai terus
-                const parsed = parseAIResponse(text); if (parsed.error) return parsed;
+                const parsed = parseAIResponse(text, content && content.typeInfo); if (parsed.error) return parsed;
                 noteProvOk(name);
                 log(`✅ ${name} jawab via ${model} (confidence ${parsed.confidence}%)`);
                 return { ...parsed, model: name.toLowerCase() + ':' + model };
@@ -1480,7 +1551,7 @@
                 const json = await res.json();
                 const text = json?.choices?.[0]?.message?.content || '';
                 if (!text.trim()) { lastErr = `${model}: kosong`; log('⚠️ Pollinations', lastErr); continue; }
-                const parsed = parseAIResponse(text); if (parsed.error) return parsed;
+                const parsed = parseAIResponse(text, content && content.typeInfo); if (parsed.error) return parsed;
                 return { ...parsed, model: 'pollinations:' + model };
             } catch (e) { lastErr = `${model}: ${String(e).slice(0, 80)}`; log('⚠️ Pollinations', lastErr); }
         }
@@ -1497,7 +1568,7 @@
         const r = await bridgeDuckAI(prompt);
         if (!r || !r.ok || !r.text) { duckCoolUntil = Date.now() + 180000; log('🤖 duck.ai gak balas (' + ((r && r.error) || 'timeout/blok jaringan') + ') → cooldown 3 menit, jawab lewat search/AI dulu'); return { error: 'duck.ai gak balas (' + ((r && r.error) || 'timeout/blok jaringan') + ')' }; }
         duckCoolUntil = 0;   // sukses → cooldown dicabut
-        const parsed = parseAIResponse(r.text); if (parsed.error) return parsed;
+        const parsed = parseAIResponse(r.text, content && content.typeInfo); if (parsed.error) return parsed;
         return { ...parsed, model: 'duckai:' + (r.model || 'duck') };
     }
 
@@ -1515,7 +1586,7 @@
             if (hasImages && factory.supportsImageInput === true) { const img = await combineImagesToBase64(content.images); try { text = await state.localSession.prompt([{ type: 'text', value: prompt }, { type: 'image', value: img }]); } catch (e) { text = await state.localSession.prompt(prompt); } }
             else { if (hasImages) log('⚠️ AI lokal gak support gambar — teks saja'); text = await state.localSession.prompt(prompt); }
             if (!text || !String(text).trim()) return { error: 'empty' };
-            const parsed = parseAIResponse(text); if (parsed.error) return parsed;
+            const parsed = parseAIResponse(text, content && content.typeInfo); if (parsed.error) return parsed;
             return { ...parsed, model: 'local:gemma' };
         } catch (e) { return { error: 'local AI: ' + (e?.message || e) }; }
     }
@@ -1628,13 +1699,22 @@
         if (bestOpt && bestScore >= 70) { sel.value = bestOpt.value; sel.dispatchEvent(new Event('change', { bubbles: true })); sel.dispatchEvent(new Event('input', { bubbles: true })); sel.dispatchEvent(new Event('blur', { bubbles: true })); return true; } return false;
     }
     function applyAnswer(root, answer, typeInfo) {
-        if (!answer) return false; const clean = String(answer).trim(); const opts = typeInfo.options || [];
+        if (!answer) return false; const clean = String(answer).trim().replace(/^\s*(?:jawaban|answer|final\s*answer)\s*[:\-]\s*/i, '').trim(); const opts = typeInfo.options || [];   // 🧩 v3.2.2: prefix JAWABAN dibuang (kata "JAWABAN" nyemprot deteksi huruf a/b dari 'JAWABAN: b'!)
         try {
             if (typeInfo.type === 'checkbox' || typeInfo.multi) {
                 let letters = ((clean.split('\n')[0] || '').match(/[a-hA-H](?=[.\)\,\s]|$)/g) || []).map(l => l.toLowerCase()); if (!letters.length) letters = (clean.match(/[a-hA-H](?=[.\)\,\s]|$)/g) || []).map(l => l.toLowerCase());   // 🩹 v2.7.6: huruf dari BARIS 1 (jawaban) doang — penjelasan ("Because a benar") gak nyemprot opsi lain; baris 1 kosong → baru seluruh teks
                 const targets = [...new Set(letters)]; const cleanText = clean.toLowerCase(); let clicked = 0;
                 opts.forEach(o => { const byLetter = targets.includes(o.letter.toLowerCase()); const ct = (o.text || '').toLowerCase(); const byText = ct && (cleanText.includes(ct) || ct.includes(cleanText.replace(/^[a-h][\.\)]\s*/i, ''))); if (byLetter || byText) { clickOption(o); clicked++; } });
                 return clicked > 0;
+            }
+            if (typeInfo.type === 'cloze' || typeInfo.type === 'matching') {   // 🧩 v3.2.2: isi SEMUA dropdown dgn mapping "N: teks"
+                const parts = {};
+                { const re3 = /(\d+)\s*[:.)]\s*([^0-9\n]+?)(?=\s*\d+\s*[:.)]|$)/g; const one = String(clean).replace(/\n/g, ' ').replace(/,?\s*confidence\s*[:\-]\s*\d{0,3}\s*%?/gi, ''); let m4; while ((m4 = re3.exec(one))) { const v = m4[2].trim().replace(/^["'`]+|["'`]+$/g, '').replace(/[,;.]+$/, '').trim(); if (v) parts[parseInt(m4[1], 10)] = v; } }
+                if (!Object.keys(parts).length) { String(clean).split('\n').forEach((l) => { const m = l.match(/^\s*(\d+)\s*[:.)]\s*(.+)$/); if (m) parts[parseInt(m[1], 10)] = m[2].trim(); }); }
+                let filled = 0;
+                (typeInfo.dropdowns || []).forEach((d) => { const v = parts[d.idx]; if (v && setNativeSelect(d.el || d.selectEl, v)) filled++; });
+                log('🧩 apply cloze/matching:', filled, '/', (typeInfo.dropdowns || []).length, 'dropdown terisi');
+                return filled > 0;
             }
             if (typeInfo.type === 'select') return setNativeSelect(typeInfo.selectEl, clean);
             if (typeInfo.type === 'radio' || typeInfo.type === 'div' || typeInfo.type === 'unknown') {
@@ -1913,7 +1993,8 @@
         const txt = dec(content.text || '');
         const preOpts = (content.options || []).map(o => ({ letter: o.letter, text: dec(o.text || '') })).filter(o => o.text && o.text.length >= 1).slice(0, 6);
         const isMulti = !!(content.typeInfo && (content.typeInfo.multi || content.typeInfo.type === 'checkbox'));   // 🩹 v3.1.8: checkbox selalu multi (dideklarasi awal — dipakai hook duck.ai)
-        const lm = tryLocalMath(content, preOpts); if (lm) return lm;   // 🧮 v3.1.3: linier sederhana dijawab deterministik dulu (murah & selalu benar)
+        const isCloze = !!(content.typeInfo && (content.typeInfo.type === 'cloze' || content.typeInfo.type === 'matching'));   // 🧩 v3.2.2
+        const lm = (!isCloze) && tryLocalMath(content, preOpts); if (lm) return lm;   // 🧮 v3.1.3: linier sederhana dijawab deterministik dulu (murah & selalu benar)
         let daMulti = null; let daSingle = null; let rSearch = null;   // 🤝 v3.2.1 ENSEMBLE: jawaban duck.ai (keyless) dicek silang dgn bukti search — bukan dipakai mentah-mentah
         if (!content.__verify && !(content.images || []).length) {
             const da = await askAIDuckAI(content);
@@ -1921,6 +2002,7 @@
             if (da && da.answer) { daMulti = Array.isArray(da.answer) ? da.answer.slice() : String(da.answer).split(/[,\s]+/).filter((l) => /^[a-h]$/i.test(l)).map((l) => l.toLowerCase()); log('🤖 [DuckAI] multi jawab:', (daMulti.join(', ') || '(kosong)').toUpperCase(), '→ dicocokkan dgn search'); }
         }
 
+        if (isCloze) { if (daSingle) { log('🧩 [Cloze] jawaban AI utk semua dropdown (search per-blank gak akurat):'); return daSingle; } return null; }   // 🧩 v3.2.2: cloze/matching = AI-only
         if (CONFIG.MATH_RE.test(txt) && !/himpunan|irisan|gabungan|kulumbuhan|union/i.test(txt)) return null;
         const fileWords = (src) => { try { const f = decodeURIComponent((new URL(src, location.href).pathname.split('/').pop() || '')); return f.replace(/\.[a-z0-9]{2,5}$/i, '').split(/[^a-zA-Z0-9]+/).filter(w => w.length >= 3 && !/^(img|image|images|soal|gambar|photo|foto|download|thumb|thumbnail|media|asset|assets|question|quiz|no|opt|opsi)$/i.test(w)).slice(0, 5); } catch (e) { return []; } };   // 🖼️ v3.1.0: kata bermakna dari nama file gambar
         let opts = (content.options || []).filter(o => (o.text && o.text.length >= 2) || o.imageSrc).slice(0, 6);   // 🖼️ v3.1.0: opsi GAMBAR ikut (Quizizz/Moodle opsi berupa gambar)
