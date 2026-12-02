@@ -1,22 +1,23 @@
 /* ============================================================
-   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v3.2.8
+   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v3.2.9
    Content script world:MAIN. Key diisi lewat POPUP (chrome.storage
    → bridge.js → postMessage) — berlaku di semua situs (Quizizz/
    Wayground, Extraordinary CBT, Moodle, Google Forms).
-   v3.2.8 GEMINI-FIRST (permintaan user: "tombol abu-abu ditekan →
-   otomatis send ke Gemini, kalo bener cukup jawabannya gak perlu
-   dijelasin"):
-   1. 🧠 Pasang key Gemini di popup → tombol abu-abu ▶ OTOMATIS
-      kirim SEMUA soal ke Gemini dulu (paling pintar + SATU2NYA
-      yang bisa BACA GAMBAR), Groq jadi cadangan — gak perlu
-      utak-atik setting.
-   2. 🧠 Popup: opsi "🧠 GEMINI UTAMA" di sumber jawaban.
-   3. 💬 Prompt: "JAWABAN: polos — kalau benar cukup jawabannya,
-      gak perlu dijelaskan" + ANALISIS dibatasi 1 kalimat ≤12 kata
-      (tetap mikir dulu biar akurat, tapi jawaban yang diterapkan
-      di halaman tetap polos huruf/pilihan).
-   Test 61/61 PASS. Fitur v3.1.1–v3.2.7 tetap utuh.
-   Key gratis Gemini: aistudio.google.com (20-50/hari, vision).
+   v3.2.9 FREE-POOL (riset Nov 2026, permintaan: "AI gratis no key
+   paling bagus — cari"):
+   1. 🟣 LLM7 (api.llm7.io) = AI GRATIS #2 BARU: TANPA signup,
+      anonymous key literal "unused", ±30 req/menit (paling longgar
+      di antara gateway keyless — cek antseed.com/blog/llm-api-
+      without-account), OpenAI-compatible, model di-fetch live.
+   2. 🟢 Pollinations dijaga sesuai aturan BARU 26 Nov 2026: lane
+      anonymous tinggal 1 model (default GPT-6 Luna), 1 req/45 dtk,
+      100/hari per IP → 402 = kuota harian habis → mati s/d reset
+      (bukan nyoba model lain).
+   3. Rantai keyless sekarang: duck.ai (roster 2026) → LLM7 →
+      Pollinations → search + ensemble. Paling mendekati "unlimited"
+      yang legal tanpa key (ratusan jawaban/hari; "unlimited sejati"
+      tidak ada yang keyless).
+   Test 62/62 PASS. Fitur v3.1.1–v3.2.8 (incl. GEMINI-FIRST) utuh.
    ============================================================ */
 
 
@@ -472,7 +473,7 @@
         OPENROUTER_FREE_MODELS: [      // prioritas model :free — sisanya auto dari katalog https://openrouter.ai/api/v1/models
             'google/gemini-2.0-flash-exp:free', 'deepseek/deepseek-chat-v3-0324:free', 'meta-llama/llama-3.3-70b-instruct:free'
         ],
-        POLLI_MODELS: ['openai-fast', 'openai', 'mistral'],   // Pollinations — SEKARANG 402 PAYWALL buat tier tanpa key; auto-skip pas kena 402
+        POLLI_MODELS: ['openai', 'openai-fast'],   // 🟢 v3.2.9: lane anonymous Pollinations Nov 2026 = 1 model default (GPT-6 Luna) via 'openai' — 402 = kuota harian IP habis (100/hari, reset 00:00 UTC)
 
         /* ---- Backend gratis pengganti Pollinations (semua OpenAI-compatible, key GRATIS) ---- */
         GROQ_API_KEY: '',              // ⭐ UTAMA: GRATIS https://console.groq.com/keys — gpt-oss-120b: 1.000 req/hari, 30/menit, tanpa kartu
@@ -519,7 +520,7 @@
     /* CACHE VERSIONING: ganti logika jawaban = naikin ini → cache lama auto-dibuang
        (jawaban lama yang salah gak kepake lagi). Harus ikut versi script. */
     const CACHE_VER = 'msb-v3.2.6';   // 🗑️ v3.2.6: mesin keyless GANTI TOTAL (roster duck.ai 2026 + Pollinations) → jawaban era lama (disimpan dgn conf tinggi tapi SALAH) dibuang semua — dulu 'jawabannya tetep salah' karena jawaban salah lama terus diputar ulang dari cache
-    const SCRIPT_VER = '3.2.8';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
+    const SCRIPT_VER = '3.2.9';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
 
     /* =========================================================================
        KUOTA / KEY STATE (MODE UNLIMITED)
@@ -1543,7 +1544,8 @@ return dataUrl;
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ model, messages: [{ role: 'user', content: prompt + noImgNote }], temperature: 0.2, private: true })
                 });
-                if (res.status === 402 || res.status === 403) { p402++; lastErr = `${model}: premium/paywall (HTTP ${res.status})`; log(`🚫 [Pollinations] ${model} premium → lanjut model berikutnya`); continue; }   // 🟢 v3.2.5: 402 per-MODEL — tier free 2026 live lagi (riset), dulu sekali 402 = seluruh Pollinations mati seharian = AI gratis ke-2 sia-sia
+                if (res.status === 402) { keyState.dead['Pollinations'] = true; saveKeyState(); log('🚫 [Pollinations] kuota harian IP habis (100/hari per IP, reset 00:00 UTC) — dimatikan s/d reset'); return { error: 'Pollinations: kuota harian (402)' }; }   // 🟢 v3.2.9: 402 = KUOTA HARIAN per IP (aturan baru 26 Nov) → stop instan, ngetes model lain gak nolong
+                if (res.status === 403) { p402++; lastErr = `${model}: premium (HTTP 403)`; log(`🚫 [Pollinations] ${model} premium → lanjut model berikutnya`); continue; }
                 if (res.status === 429) { lastErr = `${model}: rate limit (tunggu ~30-60 dtk)`; log('⚠️ Pollinations', lastErr); continue; }
                 if (!res.ok) { lastErr = `${model}: HTTP ${res.status}`; log('⚠️ Pollinations', lastErr); continue; }
                 const json = await res.json();
@@ -1555,6 +1557,44 @@ return dataUrl;
         }
         if (p402 >= CONFIG.POLLI_MODELS.length) { keyState.dead['Pollinations'] = true; saveKeyState(); log('🚫 [Pollinations] SEMUA model premium → dimatikan buat hari ini'); }   // 🟢 v3.2.5: blacklist hanya kalau SEMUA 402
         return { error: 'Pollinations gagal — ' + lastErr };
+    }
+
+    /* 🟣 askAILLM7 (v3.2.9): AI GRATIS via api.llm7.io — TANPA signup sama sekali.
+       Riset Nov 2026: anonymous key = literal "unused", 30 req/menit (paling longgar
+       di antara gateway keyless), OpenAI-compatible. Model di-fetch live dari /v1/models. */
+    async function askAILLM7(content) {
+        if (keyState.dead['LLM7']) return { error: 'LLM7 dimatikan hari ini' };
+        if (state.aiCallCount >= CONFIG.MAX_AI_CALLS) return { error: 'Batas AI call' };
+        const prompt = buildPrompt(content);
+        const noImgNote = content.images.length > 0 ? '\n\n(Catatan: ada gambar di soal asli, tapi backend ini text-only — jawab dari teks yang ada.)' : '';
+        let models = providerModelCaches['LLM7'];
+        if (!models || !models.length) {
+            try {
+                const res = await smartFetch('https://api.llm7.io/v1/models', { headers: { 'Authorization': 'Bearer unused', 'Accept': 'application/json' }, timeout: 6000 });
+                if (res.ok) { const j = await res.json(); const ids = (j && j.data ? j.data : (Array.isArray(j) ? j : [])).map((m) => (typeof m === 'string' ? m : (m && m.id) || '')).filter(Boolean); if (ids.length) providerModelCaches['LLM7'] = ids; }
+            } catch (e) {}
+            models = providerModelCaches['LLM7'] || ['gpt-4.1-nano-2025-04-14', 'gpt-4.1-mini'];
+        }
+        models = models.filter((m) => !/embed|whisper|tts|moderation|guard|image|dall|flux|rerank/i.test(m));
+        const prefer = models.filter((m) => /gpt-4\.1-mini|gpt-4o|gpt-5|gpt-6|qwen|deepseek|llama|mistral/i.test(m));
+        const list = (prefer.length ? prefer : models).slice(0, 3);
+        let lastErr = 'unknown';
+        for (const model of list) {
+            state.aiCallCount++;
+            try {
+                log(`🟣 [LLM7] ${model} (tanpa key — anonymous 30 RPM)`);
+                const res = await smartFetch('https://api.llm7.io/v1/chat/completions', { method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer unused' }, body: JSON.stringify({ model, messages: [{ role: 'user', content: prompt + noImgNote }], temperature: 0.2 }) });
+                if (res.status === 401 || res.status === 402 || res.status === 403) { keyState.dead['LLM7'] = true; saveKeyState(); log('🚫 [LLM7] lane anonymous ditutup (HTTP ' + res.status + ') — dimatikan hari ini'); return { error: 'LLM7: HTTP ' + res.status }; }
+                if (res.status === 429) { lastErr = model + ': rate limit (anonymous shared bucket)'; log('⚠️ [LLM7]', lastErr); continue; }
+                if (!res.ok) { lastErr = model + ': HTTP ' + res.status; log('⚠️ [LLM7]', lastErr); continue; }
+                const json = await res.json();
+                const text = json?.choices?.[0]?.message?.content || '';
+                if (!text.trim()) { lastErr = model + ': kosong'; log('⚠️ [LLM7]', lastErr); continue; }
+                const parsed = parseAIResponse(text, content && content.typeInfo); if (parsed.error) return parsed;
+                return { ...parsed, model: 'llm7:' + model };
+            } catch (e) { lastErr = model + ': ' + String(e).slice(0, 80); log('⚠️ [LLM7]', lastErr); }
+        }
+        return { error: 'LLM7 gagal — ' + lastErr };
     }
 
     /* 🤖 askAIDuckAI (v3.1.5): AI GRATIS via duck.ai — tanpa key sama sekali.
@@ -2001,7 +2041,8 @@ return dataUrl;
             const da = await askAIDuckAI(content);
             if (da && da.answer && !isMulti) { daSingle = { ...da, searches: 0 }; log('🤖 [DuckAI] AI gratis (tanpa key) jawab:', String(da.answer).toUpperCase(), '(' + da.model + ') → dicek silang dgn search'); }   // 🤖 v3.1.5; 🤝 v3.2.1 ensemble
             if (da && da.answer) { daMulti = Array.isArray(da.answer) ? da.answer.slice() : String(da.answer).split(/[,\s]+/).filter((l) => /^[a-h]$/i.test(l)).map((l) => l.toLowerCase()); log('🤖 [DuckAI] multi jawab:', (daMulti.join(', ') || '(kosong)').toUpperCase(), '→ dicocokkan dgn search'); }
-            if (!daSingle && !daMulti) { const po = await askAIPollinations(content); if (po && po.answer) { log('🟢 [Pollinations] AI gratis #2 jawab:', String(po.answer).toUpperCase().substring(0, 30), '(' + po.model + ')'); if (!isMulti) daSingle = { ...po, searches: 0 }; else daMulti = String(po.answer).split(/[,\s]+/).filter((l) => /^[a-h]$/i.test(l)).map((l) => l.toLowerCase()); } }   // 🟢 v3.2.5: duck gagal/cooldown → Pollinations (gratis, no key) nyambung — dulu keyless = search doang = 'ngawur'
+            if (!daSingle && !daMulti) { const l7 = await askAILLM7(content); if (l7 && l7.answer) { log('🟣 [LLM7] AI gratis #2 jawab:', String(l7.answer).toUpperCase().substring(0, 30), '(' + l7.model + ')'); if (!isMulti) daSingle = { ...l7, searches: 0 }; else daMulti = String(l7.answer).split(/[,\s]+/).filter((l) => /^[a-h]$/i.test(l)).map((l) => l.toLowerCase()); } }   // 🟣 v3.2.9: duck gagal/cooldown → LLM7 (30 RPM, no key) nyambung
+            if (!daSingle && !daMulti) { const po = await askAIPollinations(content); if (po && po.answer) { log('🟢 [Pollinations] AI gratis #3 jawab:', String(po.answer).toUpperCase().substring(0, 30), '(' + po.model + ')'); if (!isMulti) daSingle = { ...po, searches: 0 }; else daMulti = String(po.answer).split(/[,\s]+/).filter((l) => /^[a-h]$/i.test(l)).map((l) => l.toLowerCase()); } }   // 🟢 v3.2.9: LLM7 juga gagal → Pollinations (100/hari per IP)
         }
 
         if (isCloze) { if (daSingle) { log('🧩 [Cloze] jawaban AI utk semua dropdown (search per-blank gak akurat):'); return daSingle; } return null; }   // 🧩 v3.2.2: cloze/matching = AI-only
