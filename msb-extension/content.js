@@ -1,12 +1,15 @@
 /* ============================================================
-   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v2.8.0
+   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v3.1.0
    Content script world:MAIN. Key diisi lewat POPUP (chrome.storage
-   → bridge.js → postMessage) — berlaku di semua situs.
-   v2.8.0 SMART IMAGE: loader 4-tahap (CORS → no-CORS → fetch→blob
-   → bridge BINARY imun CSP) — gambar server sekolah/CBT tanpa CORS
-   tetap sampai ke AI. Lazy-src/srcset/CSS-background ikut dikumpul.
-   Cap total 5 gambar/request (Groq limit) + KB budget. Prompt
-   vision: grafik/peta/tabel/diagram dibaca detail.
+   → bridge.js → postMessage) — berlaku di semua situs (Quizizz/
+   Wayground, Extraordinary CBT, Moodle, Google Forms).
+   v3.1.0 BOLD + IMAGE (permintaan user: "jangan takut ngawur",
+   "image juga"): solver GOOGLE-ONLY dibuat berani — dijawab selama
+   ada bukti; nolak CUMA kalau nol bukti total (dulu margin 2x
+   bikin sering nolak). Tie → jawab opsi teratas. Multi-answer →
+   skor >= 2 masuk. SOAL GAMBAR: opsi gambar ikut (query & skor
+   dari alt/nama-file), soal gambar pakai alt + kata nama file
+   gambar soal; gambar murni tanpa teks/alt → butuh AI vision.
    ============================================================ */
 
 
@@ -466,7 +469,7 @@
 
         /* ---- Backend gratis pengganti Pollinations (semua OpenAI-compatible, key GRATIS) ---- */
         GROQ_API_KEY: '',              // ⭐ UTAMA: GRATIS https://console.groq.com/keys — gpt-oss-120b: 1.000 req/hari, 30/menit, tanpa kartu
-        GROQ_MODELS: ['meta-llama/llama-4-scout-17b-16e-instruct', 'meta-llama/llama-4-maverick-17b-128e-instruct', 'groq/compound-mini', 'qwen/qwen3.8-27b'],   // 🚫 gpt-oss (v2.6.5: user minta TANPA gpt-oss) — Llama 4 Scout/Maverick: pinter + bisa vision
+        GROQ_MODELS: ['llama-3.3-70b-versatile', 'kimi-k2-instruct', 'meta-llama/llama-4-maverick-17b-128e-instruct', 'meta-llama/llama-4-scout-17b-16e-instruct', 'deepseek-r1-distill-llama-70b', 'qwen/qwen3-32b', 'groq/compound-mini'],   /* 🧠 v2.8.6 SMART-FIRST (teks): 1. llama-3.3-70b (teks terpintar+format rapi) 2. kimi-k2 (1T MoE flagship 262K) 3-4. Maverick/Scout (vision) 5. deepseek-r1-distill (math specialist, <think>=hidden) 6. qwen3-32b 7. compound-mini. Soal bergambar tetap Scout/Maverick duluan (vision). 🚫 gpt-oss (v2.6.5). */
         GROQ_VISION_MODELS: ['meta-llama/llama-4-scout-17b-16e-instruct', 'meta-llama/llama-4-maverick-17b-128e-instruct'],   // 👁️ model VISION Groq (bisa baca gambar, multimodal)
         CEREBRAS_API_KEY: '',          // GRATIS di https://cloud.cerebras.ai — 1 juta token/hari, 30 req/menit
         CEREBRAS_MODELS: ['llama-3.3-70b', 'gpt-oss-120b', 'llama3.1-8b'],
@@ -491,6 +494,10 @@
         MIN_APPLY_SCORE: 60,
         MIN_AI_CONFIDENCE: 40,
         VERIFY_BELOW: 95,              // 👈 confidence di bawah ini → jawaban DIVERIFIKASI ulang sebelum diklik (v2.5.7: 90→95, hampir semua dicek)
+        WEB_SEARCH: true,             // 🔎 v2.9.0 RAG: cari konteks di Google Search dulu → AI jawab BERBASIS HASIL PENCARIAN
+        WEB_SEARCH_SNIPPETS: 6,       // 🔎 max hasil yang dikirim ke AI
+        WEB_SEARCH_TIMEOUT: 10000,    // 🔎 timeout total 1 pencarian (Google→DDG→lite)
+        MATH_RE: /√|²|³|⁴|\^|\\sqrt|\\frac|\\times|\\div|π|∫|persamaan|sederhanakan|bentuk\s+sederhana|hasil\s+dari|hitunglah|tentukan\s+nilai|nilainya|penyelesaian|pangkat|pertidaksamaan|ketidaksamaan|akar|integral|turunan|derivat|diskon|bunga|\d+\s*[\+×÷x*/]\s*\d+|∪|∩|⊆|⊂|∈|∉|\{\s*\d|himpunan|irisan|gabungan|kulumbuhan|banyak\s+anggota|n\s*\(\s*[A-Z]/i,  // 🧮 v2.8.3 + himpunan (∪ ∩ ⊆ {1,2,3}, n(A), irisan/gabungan) — tanpa minus: rentang tahun 1945-1998 gak boleh salah-picu: rentang tahun 1945-1998 gak boleh salah-picu) v2.8.1: deteksi soal MATH → prompt khusus + verifikasi silang WAJIB
         GEMINI_QUALITY_FIRST: true,    // 🧠 v2.6.0: true = Gemini FLASH PENUH dulu (paling pintar, ~20/hari → auto turun ke flash-lite → Groq). false = hemat (flash-lite dulu)
         AI_MODE: 'groq',               // 🎛️ v2.6.2: DEFAULT 'groq' (Kayak versi lama: Groq dulu) — fallback pinter: Flash → Gemma 27B → lite. Bisa ganti di popup: quality/gemma/fast/groq
 
@@ -503,8 +510,8 @@
 
     /* CACHE VERSIONING: ganti logika jawaban = naikin ini → cache lama auto-dibuang
        (jawaban lama yang salah gak kepake lagi). Harus ikut versi script. */
-    const CACHE_VER = 'msb-v2.8.0';   // 🗑️ prompt MCQ/vision berubah → semua ditanya ulang
-    const SCRIPT_VER = '2.8.0';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
+    const CACHE_VER = 'msb-v3.1.0';   // 🗑️ prompt MCQ/vision berubah → semua ditanya ulang
+    const SCRIPT_VER = '3.1.0';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
 
     /* =========================================================================
        KUOTA / KEY STATE (MODE UNLIMITED)
@@ -574,7 +581,46 @@
     function waitForDOM() { return new Promise(r => { if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', r, { once: true }); else r(); }); }
     function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
     function norm(s) { return (s || '').replace(/\s+/g, ' ').replace(/[^\w\s]/g, '').trim().toLowerCase(); }
-    function cleanText(s) { return (s || '').replace(/\s+/g, ' ').trim(); }
+    function fixMathChars(s) { return String(s || '').replace(/²/g, '^2').replace(/³/g, '^3').replace(/⁴/g, '^4').replace(/⁵/g, '^5').replace(/½/g, '(1/2)').replace(/¼/g, '(1/4)').replace(/¾/g, '(3/4)'); }   // 🧮 v2.8.1: pangkat unicode → ^2 (AI baca lebih akurat)
+    /* 🧮 v2.8.1: linearize MathML → teks berstruktur (√(…), (a)/(b), b^e) — textContent polos
+       BUAANG struktur: √12 → "12", 6√3 → "63" → AI salah baca total */
+    function linMath(n) {
+        const lin = (nd) => { if (!nd) return ''; if (nd.nodeType === 3) return nd.nodeValue || ''; if (nd.nodeType !== 1) return ''; const tag = (nd.tagName || '').toLowerCase(); const kids = Array.from(nd.childNodes).map(lin).join(''); if (tag === 'msqrt') return '√(' + kids + ')'; if (tag === 'mfrac') { const ch = Array.from(nd.children || []); return '(' + lin(ch[0]) + ')/(' + lin(ch[1]) + ')'; } if (tag === 'msup') { const ch = Array.from(nd.children || []); return lin(ch[0]) + '^' + lin(ch[1]); } if (tag === 'msub') { const ch = Array.from(nd.children || []); return lin(ch[0]) + '_' + lin(ch[1]); } return kids; };
+        return lin(n).replace(/\s+/g, ' ').trim();
+    }
+    /* 🧮 v2.8.3: SHARED — ekstraksi math utk SOAL & OPSI. Dulu cuma teks soal yang diproses;
+       teks opsi malah SVG-nya DIHAPUS dulu (mjx-container = SVG) → opsi ber-math (√, {1,2,3},
+       pecahan) kebaca kacau/kosong → huruf yang diklik salah padahal AI benar. */
+    function replaceMathInClone(clone) {
+        clone.querySelectorAll('mjx-container,.MathJax,.MathJax_Display,.katex').forEach(m => {
+            let tex = m.getAttribute('data-latex') || m.getAttribute('alttext') || '';
+            if (!tex) { const an = m.querySelector('annotation[encoding*="x-tex"]'); if (an) tex = (an.textContent || '').trim(); }
+            if (!tex && m.parentElement) { const sc = m.parentElement.querySelector('script[type*="math/tex"]'); if (sc) tex = (sc.textContent || '').trim(); }
+            if (!tex) { const mm = m.querySelector('mjx-assistive-mml math,.katex-mathml math'); if (mm) tex = linMath(mm); }
+            if (tex) m.parentNode.replaceChild(document.createTextNode(' ' + tex + ' '), m);
+        });
+        clone.querySelectorAll('script[type*="math/tex"]').forEach(sc => { sc.parentNode.replaceChild(document.createTextNode(' ' + (sc.textContent || '') + ' '), sc); });
+    }
+    function cleanText(s) { return fixMathChars((s || '').replace(/\s+/g, ' ').trim()); }
+    /* 🎓 v2.8.2: buang SAMPAH UI Moodle dari teks soal — "Pertanyaan 1", "Belum dijawab",
+       "Poin maksimum: 1,00", "Tandai soal", "Pilih satu", dsb. Dulu ini ikut dikirim ke AI
+       → AI baca sampah → jawaban ngawur. Frasa instruksi soal gak disentuh. */
+    /* 🩹 v2.8.4: instruksi MULTI-JAWABAN ("Pilih lebih dari satu jawaban.") sering ada DI LUAR
+       .qtext (Moodle render terpisah) — teks soal bersih v2.8.2 kehilangan hint-nya → soal multi
+       dianggap single → AI jawab 1 huruf → cuma 1 opsi nyantol (dulu "bisa" karena teks diambil
+       kasar, sampah ikut = hint ikut). Hint dari root penuh DITAMBAHKAN BALIK ke teks soal. */
+    function augmentMultiHint(text, root) {
+        try {
+            if (!text || CONFIG.MULTI_HINT.test(text)) return text;
+            const raw = (root && root.innerText) || '';
+            const line = raw.split('\n').map(l => l.trim()).find(l => l && l.length < 140 && CONFIG.MULTI_HINT.test(l));
+            if (line) { log('🩹 hint multi dari root ditambahkan:', line); return cleanText(text + ' ' + line); }
+        } catch (e) {}
+        return text;
+    }
+    function cleanMoodleNoise(t) {
+        return (t || '').replace(/\b(pertanyaan\s+\d+\b|soal\s+\d+\s+dari\s+\d+|belum\s+dijawab|dijawab\s+(benar|salah|sebagian)|belum\s+dipromo?ti|belum\s+dicoba|jawaban\s+anda\s+(benar|salah)|out\s+of\s+[\d.,]+|tandai\s+soal|poin\s+maksimum\s*[:\-]?\s*[\d.,]+|poin\s+\d+|bagian\s+ini|pilih\s+satu\b|pilih\s+semua\s+yang\s+benar\s+dengan\s+menandai|kata\s+kunci|status\s*[:\-]\s*\w+|umpan\s+balik|clear\s+my\s+choice|not\s+yet\s+answered|mark\s+question|question\s+\d+\b)/gi, '').replace(/\s{2,}/g, ' ').trim();
+    }
     /* matchSite — hostname dulu, lalu penanda KONTEN (utk Extraordinary CBT dkk yg
        domain-nya bebas per-sekolah). Hasil positif di-cache biar gak scan terus. */
     let siteCache = null;
@@ -585,6 +631,13 @@
         try {
             const marker = document.body ? (document.body.innerText || '').slice(0, 4000) : '';
             if (/extraordinary[\s_-]*cbt/i.test(marker) || /shellrean/i.test(marker)) return (siteCache = SITES['extraordinary-cbt']);
+        } catch (e) {}
+        // 🎓 v2.8.2: Moodle UNIVERSAL — LMS sekolah domain-nya beda2 (e-learning.xxx.sch.id, lms.xxx.ac.id
+        //    gak ada kata "moodle") → kenali dari path quiz, class body, atau struktur DOM .que+.qtext.
+        try {
+            const bp = location.pathname || '';
+            const bc = document.body ? (document.body.className || '') : '';
+            if (/\/mod\/quiz\//.test(bp) || /(^|\s)page-mod-quiz/.test(bc) || (q('.que') && q('.que .qtext'))) return (siteCache = SITES['moodle']);
         } catch (e) {}
         return null;
     }
@@ -650,7 +703,7 @@
             qa('div,span,li,td,a,button', scope).forEach(d => {
                 const t = (d.innerText || '').trim();
                 if (!t || t.length > 120 || d.querySelector('input,select,textarea,iframe')) return;
-                if (/^([a-eA-E]|1?[0-9])[\.\)\:]\s*\S/.test(t) && ![...d.children].some(c => /^([a-eA-E]|1?[0-9])[\.\)\:]/.test((c.innerText || '').trim()))) els.push(d);
+                if (/^([a-hA-H]|1?[0-9])[\.\)\:]\s*\S/.test(t) && ![...d.children].some(c => /^([a-hA-H]|1?[0-9])[\.\)\:]/.test((c.innerText || '').trim()))) els.push(d);
             });
         }
         if (!els.length) {   // 🧩 v2.5.5: opsi polos TANPA huruf — grup sibling seragam 2-6 elemen (pola visual)
@@ -699,12 +752,18 @@
     }
     function getQuestionText(root) {
         const site = matchSite();
-        if (site && site.questionTextSel) { const t = q(site.questionTextSel, root); if (t) return cleanText(t.innerText); }
+        if (site && site.questionTextSel) { const t = q(site.questionTextSel, root); const tt = t ? cleanMoodleNoise(cleanText(t.innerText)) : ''; if (tt) return augmentMultiHint(tt, root); }   // 🩹 v2.9.1: sampah UI juga kebuang di jalur profil ("Soal 3 dari 20" bocor ke query search)   // 🩹 v2.8.2: qtext KOSONG → jangan balikin '' — lanjut ke jalur generik
         // 📖 SOAL PANJANG (v2.5.2): ambil TEKS PENUH root dulu (minus opsi/input/icon) —
         //    dulu loop kandidat berhenti di paragraf pertama → AI cuma nerima pembuka doang → ngawur.
-        const clone = root.cloneNode(true); clone.querySelectorAll('input,select,textarea,button,[class*="option" i],[class*="answer" i],[role="radio"],[role="checkbox"],svg,img,[class*="icon" i],[class*="timer" i],[class*="badge" i]').forEach(n => n.remove());
-        const full = cleanText(clone.innerText);
-        if (full.length > 5) return full;
+        const clone = root.cloneNode(true);
+        replaceMathInClone(clone);   // 🧮 v2.8.3: fungsi SHARED — soal & opsi sama-sama diproses
+        clone.querySelectorAll('input,select,textarea,button,[class*="option" i],[class*="answer" i],[role="radio"],[role="checkbox"],svg,img,[class*="icon" i],[class*="timer" i],[class*="badge" i]').forEach(n => n.remove());
+        // 🎓 v2.8.2: root punya .qtext (struktur Moodle, profil belum kena) → pakai LANGSUNG.
+        //    Dulu teks = seluruh .que termasuk "Belum dijawab / Tandai soal / Pilih satu" → AI baca sampah → ngawur.
+        const qtEl = q('.qtext', root) || qa('[class*="qtext" i]', root)[0];
+        if (qtEl) { const qt = cleanText(qtEl.innerText); if (qt.length > 5) return augmentMultiHint(qt, root); }
+        const full = cleanMoodleNoise(cleanText(clone.innerText));
+        if (full.length > 5) return augmentMultiHint(full, root);
         const cands = qa('[class*="question-text" i],[class*="questionText" i],[class*="prompt" i],[class*="stem" i],[class*="qtext" i],h1,h2,h3,h4,p,[role="heading"]', root);
         for (const c of cands) { const txt = cleanText(c.innerText); if (txt.length > 5) return txt; }
         return '';
@@ -718,21 +777,29 @@
     }
     function getLabelText(input, qEl) {
         let label = input.id ? qEl.querySelector(`label[for="${input.id}"]`) : null;
+        if (!label) { const lb = input.getAttribute && input.getAttribute('aria-labelledby'); if (lb) { const t2 = document.getElementById(lb.split(/\s+/)[0]); if (t2) return (t2.innerText || '').trim().replace(/\s+/g, ' '); } }   // 🎓 v2.8.2
+        const ar = input.getAttribute && input.getAttribute('aria-label'); if (ar) return ar.trim();   // 🎓 v2.8.2
         if (!label) label = input.closest('label'); if (!label) label = input.parentElement; if (!label) return '';
-        const clone = label.cloneNode(true); clone.querySelectorAll('input,select,textarea').forEach(n => n.remove());
-        return clone.innerText.trim().replace(/\s+/g, ' ');
+        const clone = label.cloneNode(true); replaceMathInClone(clone);   // 🧮 v2.8.3
+        clone.querySelectorAll('input,select,textarea').forEach(n => n.remove());
+        const tx = clone.innerText.trim().replace(/\s+/g, ' ');
+        if (tx) return tx;
+        try { const cont = input.closest('.r0,.r1,.r2,.r3,.r4,.r5,.r6,li,td,div[class*="option" i],div[class*="answer" i]'); if (cont) { const c2 = cont.cloneNode(true); replaceMathInClone(c2); c2.querySelectorAll('input,select,textarea').forEach(n => n.remove()); const t3 = (c2.innerText || '').trim().replace(/\s+/g, ' '); if (t3) return t3; } } catch (e) {}   // 🎓 v2.8.2: fallback kontainer opsi (.r0/dll) — label kosong bukan akhir dunia
+        return '';
     }
     function getOptionText(el, root) {
         if (!el) return '';
         if (el.tagName === 'INPUT') return getLabelText(el, root);
         if (el.tagName === 'SELECT') return (el.selectedOptions[0]?.textContent || el.options[el.selectedIndex]?.textContent || '').trim();
         if (el.tagName === 'TEXTAREA') return el.value;
-        const clone = el.cloneNode(true); clone.querySelectorAll('input,select,textarea,svg,img,[class*="icon" i],[class*="mark" i]').forEach(n => n.remove());
+        const clone = el.cloneNode(true);
+        replaceMathInClone(clone);   // 🧮 v2.8.3: WAJIB sebelum svg dihapus — mjx-container isinya SVG
+        clone.querySelectorAll('input,select,textarea,svg,img,[class*="icon" i],[class*="mark" i]').forEach(n => n.remove());
         return clone.innerText.trim().replace(/\s+/g, ' ');
     }
     function isPlaceholderOption(text) { if (!text) return true; const t = text.trim().toLowerCase(); if (t === '') return true; return /^(choose|pilih|select|--|\.\.\.)/i.test(t); }
     function detectQuestionType(root) {
-        const radios = qa('input[type="radio"]:not([disabled])', root).filter(r => getOptionText(r, root).length > 0);
+        const radios = qa('input[type="radio"]:not([disabled])', root).filter(r => { const t = getOptionText(r, root); return (t && t.length > 0) || r.getAttribute('aria-label') || r.getAttribute('aria-labelledby'); });   // 🩹 v2.8.2: radio ber-aria gak dibuang — dulu filter teks doang → radio hilang → HURUF OPSI GESER → AI bilang "c" yang keklik opsi lain!
         const checks = qa('input[type="checkbox"]:not([disabled])', root).filter(c => getOptionText(c, root).length > 0);
         const selects = qa('select:not([disabled])', root).filter(sel => Array.from(sel.options).some(o => o.textContent.trim() && !isPlaceholderOption(o.textContent)));
         // 🔗 v2.5.8: PAKAI collectOptions (sumber sama dgn pencari soal — termasuk heuristik
@@ -857,6 +924,74 @@
             return { ok: br.status >= 200 && br.status < 300, status: br.status, headers: new Map([['location', br.loc || '']]), text: async () => br.body, json: async () => { try { return JSON.parse(br.body || 'null'); } catch (_) { return null; } } };
         }
     }
+    /* =========================================================================
+       🔎 WEB SEARCH RAG (v2.9.0) — soal → Google Search → konteks → AI
+       MAIN world gak bisa baca google.com (CORS) → relay bridge → background
+       service worker (bebas CORS, host_permissions <all_urls>) → parse hasil.
+       ========================================================================= */
+    let searchSeq = 0; const searchPending = new Map();
+    window.addEventListener('message', e => {
+        if (e.source !== window || !e.data || e.data.type !== 'msb_search_result') return;
+        const p = searchPending.get(e.data.id); if (!p) return;
+        searchPending.delete(e.data.id); p(e.data);
+    });
+    function bridgeSearch(query) {
+        return new Promise(resolve => {
+            const id = 's' + (++searchSeq) + '_' + Date.now();
+            const t = setTimeout(() => { searchPending.delete(id); resolve(null); }, CONFIG.WEB_SEARCH_TIMEOUT);
+            searchPending.set(id, r => { clearTimeout(t); resolve(r); });
+            try { window.postMessage({ type: 'msb_search', id, query }, '*'); }
+            catch (e) { clearTimeout(t); searchPending.delete(id); resolve(null); }
+        });
+    }
+    function parseSearchResults(html, src) {
+        try {
+            const doc = new DOMParser().parseFromString(html, 'text/html');
+            doc.querySelectorAll('script,style,header,footer,nav').forEach(n => n.remove());
+            const out = []; const seen = new Set();
+            const push = (title, snip) => {
+                const line = ((title || '') + ' — ' + (snip || '')).replace(/\s+/g, ' ').trim().slice(0, 420);
+                if (!line || line.length < 25 || line === ' — ') return;
+                const key = line.slice(0, 80).toLowerCase(); if (seen.has(key)) return; seen.add(key);
+                out.push(line);
+            };
+            if (src === 'ddg' || src === 'lite') {
+                const res = doc.querySelectorAll('.result, .web-result');
+                res.forEach(r => push(r.querySelector('.result__a')?.textContent, r.querySelector('.result__snippet')?.textContent));
+                if (!out.length) doc.querySelectorAll('td.result-snippet').forEach(td => { const a = td.closest('tr')?.previousElementSibling?.querySelector('.result-link'); push(a?.textContent, td.textContent); });
+            } else {   // google: pasangkan h3 (judul) + snippet di blok yang sama
+                doc.querySelectorAll('h3').forEach(h3 => {
+                    let block = h3.closest('div.g, div.MjjYud, div[data-hveid], td') || h3.parentElement;
+                    if (!block) return;
+                    push(h3.textContent, block.querySelector('.VwiC3b, [data-sncf], .ISZrtb, .st')?.textContent || block.innerText.slice(0, 380));
+                });
+                if (!out.length) {   // fallback mentah: potongan teks halaman
+                    const txt = doc.body.innerText.replace(/\s+/g, ' ').slice(0, 3000);
+                    txt.split(/\s{2,}/).forEach(chunk => { if (chunk.length > 60 && chunk.length < 420) push('', chunk); });
+                }
+            }
+            return out.slice(0, CONFIG.WEB_SEARCH_SNIPPETS);
+        } catch (e) { return []; }
+    }
+    async function webSearchFor(content) {
+        try {
+            if (!CONFIG.WEB_SEARCH) return '';
+            // skip math murni (√/{1,2,3} gak ada di Google; prompt math+verif udah kuat) & soal tanpa teks
+            if (CONFIG.MATH_RE.test(content.text || '') && !/(irisan|gabungan|himpunan)/i.test(content.text || '')) return '';
+            if (!content.text || content.text.length < 12) return '';
+            const keptL = content.text.split('\n').filter(l => !CONFIG.MULTI_HINT.test(l));
+            let q = cleanMoodleNoise((keptL.length ? keptL.join(' ') : content.text).replace(/\.{2,}/g, '').trim());   // 🩹 v2.9.1: "Soal 3 dari 20" gak ikut jadi query; 🩹 v3.0.0: semua baris kefilter → pakai teks asli
+            q = q.slice(0, 200);
+            if (!q) return '';
+            const r = await bridgeSearch(q);
+            if (!r || r.src === 'none') { log('🔎 [Web] pencarian gagal (semua engine) — lanjut tanpa konteks'); return ''; }
+            const results = parseSearchResults(r.html, r.src);
+            if (!results.length) { log('🔎 [Web] ' + r.src + ': 0 hasil ke-parse'); return ''; }
+            log('🔎 [Web] ' + r.src + ' → ' + results.length + ' hasil utk: "' + q.slice(0, 60) + '"');
+            return '=== WEB SEARCH CONTEXT (top ' + results.length + ' results) ===\n' + results.map((x, i) => '[' + (i + 1) + '] ' + x).join('\n') + '\n=== END WEB SEARCH CONTEXT ===';
+        } catch (e) { log('🔎 [Web] error:', e); return ''; }
+    }
+
     async function newBlob() { try { const r = await smartFetch(CONFIG.BLOB_API, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({}) }); const loc = r.headers.get('Location') || r.headers.get('location'); return loc ? loc.split('/').pop() : null; } catch (e) { return null; } }
     async function readDB(id) { if (!id) return {}; try { const r = await smartFetch(`${CONFIG.BLOB_API}/${id}`, { headers: { 'Accept': 'application/json' } }); if (!r.ok) return {}; const d = await r.json(); return d && typeof d === 'object' ? d : {}; } catch (e) { return {}; } }
     async function writeDB(id, data) { if (!id) return false; try { const r = await smartFetch(`${CONFIG.BLOB_API}/${id}`, { method: 'PUT', headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' }, body: JSON.stringify(data) }); return r.ok; } catch (e) { return false; } }
@@ -938,12 +1073,15 @@
        - parser: cari POLA jawaban (bukan asal baris pertama), buang markdown,
          confidence dari kata "confidence" dulu baru angka
        ========================================================================= */
-    function cleanOptText(s) { return String(s || '').replace(/^\s*([a-eA-E]\s*[\.\)\:\-]|[\(\[]?[a-eA-E][\)\.\]][\s]*)/, '').replace(/^\s*\d{1,2}\s*[\.\)\:]\s*/, '').trim(); }   // buang "a." / "(a)" / "1." di depan label
+    function cleanOptText(s) { return String(s || '').replace(/^\s*([a-hA-H]\s*[\.\)\:\-]|[\(\[]?[a-hA-H][\)\.\]][\s]*)/, '').replace(/^\s*\d{1,2}\s*[\.\)\:]\s*/, '').trim(); }   // buang "a." / "(a)" / "1." di depan label
     function bgImageOf(el) { try { const b = getComputedStyle(el).backgroundImage || ''; const m = b.match(/url\(["']?([^"')]+)["']?\)/); return m ? m[1] : ''; } catch (e) { return ''; } }   // 🖼️ v2.8.0: opsi bergambar via CSS background (gaya Quizizz) — dulu bocor total
     function buildPrompt(content) {
         const t = content.typeInfo; const hasImg = content.images.length > 0;
         let p = `You are an expert exam solver. Answer ACCURATELY based on your knowledge. If truly uncertain, still pick the MOST LIKELY option.\n\n`;
         if (hasImg) p += `⚠️ ${content.images.length} image(s) attached. READ THE IMAGES CAREFULLY first.\n\n`;
+        if (CONFIG.MATH_RE.test(content.text || '')) p += `🧮 MATH PROBLEM — work through it STEP BY STEP before answering:\n- Radicals: √a·√b = √(ab). Simplify by extracting perfect squares (example: 3√2 × √6 = 3√12 = 3·2√3 = 6√3 — the radical STAYS, never drop it at the end).\n- Follow the order of operations. Handle exponents, fractions, and negative signs carefully.\n- SETS (∪ ∩ ⊆ {…}): ∩ = intersection = elements in BOTH sets only; ∪ = union = ALL elements from both, NO duplicates; check inclusion/element membership carefully. Compare the resulting set against EVERY option EXACTLY (same elements, same order/format).
+- After computing, compare your result with EVERY option's value. If asked for "bentuk sederhana" (simplest form), pick the fully simplified option.\n\n`;
+        if (content.searchContext) p += content.searchContext + '\nINSTRUCTION: The WEB SEARCH CONTEXT above is REAL search results fetched for this question. Use it as the PRIMARY source when it directly answers the question; combine it with your knowledge when it is incomplete; IGNORE it if clearly irrelevant. Do not mention the search results in your answer — just answer.\n\n';
         p += `=== QUESTION TEXT ===\n${content.text || '(no text — see image)'}\n`;
         p += `\n=== TIPS ===\n- Read ALL options first, eliminate the obviously wrong ones.\n- If the question contains "NOT", "kecuali", "except", "yang BUKAN", "salah" → choose the option that does NOT fit.\n- Beware of options that are true statements but do NOT answer the question.\n- Multiple choice: your answer letter MUST correspond to exactly ONE listed option. Re-check the mapping before answering.\n- Images are sent SEPARATELY at high resolution, each labeled: "Gambar soal #N" = question image, "GAMBAR OPSI X" = option image. Look at EVERY image completely before answering.
 - Read ALL text, numbers, axis labels, units, legends, map keys, and table cells in every image — zoom mentally into small labels and handwriting.
@@ -988,16 +1126,16 @@
         let answer = '', confidence = 50, reasoning = '';
         const lines = t.split('\n').map(l => l.trim()).filter(l => l); if (!lines.length) return { error: 'empty' };
         const ansPrefixRe = /^(?:final\s*answer|answer|jawaban|jawab|the answer is|pilihan|option|opsi)\s*[:\-]?\s*/i;
-        const optLineRe = /^([a-eA-E])\s*[\.\)\:\-]\s*\S+/;
+        const optLineRe = /^([a-hA-H])\s*[\.\)\:\-]\s*\S+/;
         // 1) baris yang eksplisit bilang "answer/jawaban: ..."
         for (const l of lines.slice(0, 10)) { if (ansPrefixRe.test(l)) { answer = l.replace(ansPrefixRe, '').trim(); break; } }
         // 2) baris pertama yang berpola opsi "b. teks" / "c) teks" (ABAIKAN baris pembuka obrolan)
         if (!answer) { for (const l of lines.slice(0, 10)) { if (optLineRe.test(l)) { answer = l; break; } } }
         // 3) baris pertama yang cuma huruf ("b")
-        if (!answer) { for (const l of lines.slice(0, 6)) { if (/^[a-eA-E]$/.test(l)) { answer = l; break; } } }
+        if (!answer) { for (const l of lines.slice(0, 6)) { if (/^[a-hA-H]$/.test(l)) { answer = l; break; } } }
         // 4) fallback: baris pertama apa adanya
         if (!answer) answer = lines[0];
-        answer = answer.replace(ansPrefixRe, '').replace(/^(?:\*\*|__)?\s*([a-eA-E])\s*[\.\)\:\-]\s*/, '$1. ').replace(/^["'`]+|["'`]+$/g, '').trim();
+        answer = answer.replace(ansPrefixRe, '').replace(/^(?:\*\*|__)?\s*([a-hA-H])\s*[\.\)\:\-]\s*/, '$1. ').replace(/^["'`]+|["'`]+$/g, '').trim();
         // confidence: cari kata "confidence" dulu; kalau gak ada, angka 0-100 di baris ke-2/3 (hindari tahun/angka teks)
         for (const l of lines.slice(0, 8)) { const mc = l.match(/confidence\s*[:\-]?\s*(\d{1,3})/i); if (mc) { confidence = Math.min(100, parseInt(mc[1])); break; } }
         if (confidence === 50) { for (let i = 1; i < Math.min(lines.length, 4); i++) { const m = lines[i].match(/^(\d{1,3})\s*%?$/); if (m && parseInt(m[1]) <= 100) { confidence = parseInt(m[1]); break; } } }
@@ -1184,6 +1322,7 @@
        → 404 kalau di-hardcode; katalog selalu update).
        ========================================================================= */
     const providerModelCaches = {};   // per-provider cache daftar/model aktif
+    const model404 = new Set();   // 🩹 v2.9.1: model yang ketahuan 404 — di-skip sisa sesi
     const NON_CHAT_MODEL_RE = /whisper|tts|guard|embed|safety|moderation|speech|distil|prompt-/i;
     function scoreChatModel(name) {
         // prefer model gede/baru: 70b/120b/llama-4 dulu, 8b kecil di belakang
@@ -1191,6 +1330,7 @@
         const p = name.match(/-(\d+)(?:\.(\d+))?b/);
         if (p) s += parseFloat(`${p[1]}.${p[2] || 0}`);
         if (/llama-4|maverick|scout/.test(name)) s += 20;
+        if (/kimi|k2/.test(name)) s += 55;   // 🆕 v2.8.6: Kimi K2 = flagship 1T MoE Groq → dulu skor 15 (nyaris terakhir), sekarang #2 di urutan smart-first
         if (/gpt-oss-120b|qwen|k2|deepseek/.test(name)) s += 10;
         if (/versatile|instruct|latest/.test(name)) s += 5;
         return s;
@@ -1228,6 +1368,8 @@
             if (vis.length) models = vis;
         }
         models = models.filter(n => !/gpt-oss/i.test(n));   // 🚫 v2.6.5: gpt-oss DILARANG muncul di Groq (permintaan user) — walau katalog ikut ngerelin
+        models = models.filter(n => !model404.has(n));   // 🩹 v2.9.1: model yang pernah 404 di-skip sesi ini (gak dicoba terus)
+        if (content.__skipModel && models.length > 1) { const f = models.filter(n => n !== content.__skipModel); if (f.length) models = f; }   // 🩹 v2.9.1: verify → pakai model BERBEDA
         if (!models.length) return { error: name + (hasImg ? ': gak ada model vision' : ': gagal tentukan model') };
         let lastErr = 'unknown';
         for (const model of models.slice(0, CONFIG.GEMINI_MAX_ATTEMPTS)) {
@@ -1246,14 +1388,14 @@
                     body.reasoning_effort = 'high';                                  // nalar bertahap sebelum jawab — akurasi > kecepatan
                     body.temperature = 0.05;                                         // makin deterministik
                     body.messages[0].content = body.messages[0].content + '\n\nBefore responding, silently VERIFY your answer against the question once more: does it directly answer what is asked? Then output in the required format.';
-                } else if (!hasImg && /gpt-oss/.test(model)) body.reasoning_effort = 'medium';   // (gpt-oss udah difilter, ini sisa pengaman)
+                } else if (/llama-3\.3-70b|kimi-k2/i.test(model)) { body.temperature = 0.05; body.messages[0].content = body.messages[0].content + '\n\nBefore responding, silently VERIFY your answer against the question once more: does it directly answer what is asked? Then output in the required format.'; } else if (/deepseek-r1/i.test(model)) { body.temperature = 0.05; body.reasoning_format = 'hidden'; } else if (!hasImg && /gpt-oss/.test(model)) body.reasoning_effort = 'medium';   // 🆕 v2.8.6: R1 mikir di <think> → reasoning_format hidden biar content bersih & parse line1 gak rusak   // 🆕 v2.8.5: llama-3.3 kayak llama-4 (deterministik + self-check) TANPA reasoning_effort (gak disupport → 400)   // (gpt-oss udah difilter, ini sisa pengaman)
                 const res = await smartFetch(endpoint, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + apiKey },
                     body: JSON.stringify(body)
                 });
                 if (res.status === 429) { lastErr = `${model}: rate limit (429)`; log('⚠️', lastErr); continue; }
-                if (!res.ok) { lastErr = `${model}: HTTP ${res.status}${res.status === 404 ? ' (model ketua — lewati)' : ''}`; log('❌', lastErr); continue; }
+                if (!res.ok) { if (res.status === 404) model404.add(model); lastErr = `${model}: HTTP ${res.status}${res.status === 404 ? ' (model ketua — lewati)' : ''}`; log('❌', lastErr); continue; }
                 const json = await res.json();
                 const text = json?.choices?.[0]?.message?.content || '';
                 if (!text.trim()) { lastErr = `${model}: kosong`; log('⚠️', lastErr); continue; }
@@ -1334,6 +1476,10 @@
        Provider lain tetep ada di mode 'auto'. Yang kedeteksi mati (dead) di-skip otomatis. */
     async function askAI(content) {
         const hasImg = content.images.length > 0;
+        // 🔎 v2.9.0 RAG: konteks Google Search sekali per soal (verify ikut bawa — object sama)
+        if (!content.__verify && content.searchContext === undefined) {
+            content.searchContext = await webSearchFor(content);
+        }
         const mk = (label, fn, needKey) => async () => {
             if (keyState.dead[label]) { log('⛔ ' + label + ' dimatikan hari ini (gagal berulang) — msb.resetQuota() buat reset'); return null; }
             if (needKey && !needKey()) { log('🔑 ' + label + ': key KOSONG — klik ikon extension, isi key di popup, lalu refresh halaman'); return null; }
@@ -1362,10 +1508,14 @@
         /* 🔍 VERIFICATION PASS — jawaban confidence < VERIFY_BELOW ditanya ulang
            secara independen; kalau hasil verifikasi beda → pakai hasil verifikasi. */
         const maybeVerify = async (c, r) => {
-            if (!r || !r.answer || (r.confidence || 50) >= CONFIG.VERIFY_BELOW) return r;
+            if (!r || !r.answer) return r;
+            const mathQ = CONFIG.MATH_RE.test((c && c.text) || '');
+            const multiQ = !!(c && c.typeInfo && (c.typeInfo.type === 'checkbox' || c.typeInfo.multi));   // 🩹 v2.8.4: multi-jawaban = rawan "AI jawab 1 huruf padahal banyak yang benar" → wajib dicek
+            if (!mathQ && !multiQ && (r.confidence || 50) >= CONFIG.VERIFY_BELOW) return r;   // 🧮 v2.8.1: soal MATH selalu dicek ulang — dulu jawaban confident tapi salah (3√2×√6 → "6") lolos tanpa verifikasi
             if (state.aiCallCount >= CONFIG.MAX_AI_CALLS) return r;
-            const vc = { ...c, __verify: r.answer };
-            log(`🔍 Verifikasi (confidence ${r.confidence} < ${CONFIG.VERIFY_BELOW}): cek ulang jawaban "${r.answer}"`);
+            await sleep(800);   // 🩹 v2.9.1: jeda sebelum verify — 2 call beruntun kena 429 RPM (log user)
+            const vc = { ...c, __verify: r.answer, __skipModel: r.model };   // 🩹 v2.9.1: verify pakai model BERBEDA — dulu qwen→qwen dobel call tanpa nilai tambah
+            log(mathQ ? `🧮 Soal math — verifikasi silang WAJIB: cek ulang jawaban "${r.answer}"` : multiQ ? `☑️ Soal multi-jawaban — verifikasi silang: cek ulang jawaban "${r.answer}"` : `🔍 Verifikasi (confidence ${r.confidence} < ${CONFIG.VERIFY_BELOW}): cek ulang jawaban "${r.answer}"`);
             // 🔀 VERIFIKASI SILANG (v2.7.0): pakai keluarga model BERBEDA dari yang menjawab
             const fromGroq = r.model && /llama|groq|qwen|compound/i.test(r.model);
             const v = fromGroq ? (await tryGemini(vc) || await tryGroq(vc) || await tryCerebras(vc) || await tryGithub(vc))
@@ -1432,18 +1582,18 @@
         if (!answer) return false; const clean = String(answer).trim(); const opts = typeInfo.options || [];
         try {
             if (typeInfo.type === 'checkbox' || typeInfo.multi) {
-                let letters = ((clean.split('\n')[0] || '').match(/[a-eA-E](?=[.\)\,\s]|$)/g) || []).map(l => l.toLowerCase()); if (!letters.length) letters = (clean.match(/[a-eA-E](?=[.\)\,\s]|$)/g) || []).map(l => l.toLowerCase());   // 🩹 v2.7.6: huruf dari BARIS 1 (jawaban) doang — penjelasan ("Because a benar") gak nyemprot opsi lain; baris 1 kosong → baru seluruh teks
+                let letters = ((clean.split('\n')[0] || '').match(/[a-hA-H](?=[.\)\,\s]|$)/g) || []).map(l => l.toLowerCase()); if (!letters.length) letters = (clean.match(/[a-hA-H](?=[.\)\,\s]|$)/g) || []).map(l => l.toLowerCase());   // 🩹 v2.7.6: huruf dari BARIS 1 (jawaban) doang — penjelasan ("Because a benar") gak nyemprot opsi lain; baris 1 kosong → baru seluruh teks
                 const targets = [...new Set(letters)]; const cleanText = clean.toLowerCase(); let clicked = 0;
-                opts.forEach(o => { const byLetter = targets.includes(o.letter.toLowerCase()); const ct = (o.text || '').toLowerCase(); const byText = ct && (cleanText.includes(ct) || ct.includes(cleanText.replace(/^[a-e][\.\)]\s*/i, ''))); if (byLetter || byText) { clickOption(o); clicked++; } });
+                opts.forEach(o => { const byLetter = targets.includes(o.letter.toLowerCase()); const ct = (o.text || '').toLowerCase(); const byText = ct && (cleanText.includes(ct) || ct.includes(cleanText.replace(/^[a-h][\.\)]\s*/i, ''))); if (byLetter || byText) { clickOption(o); clicked++; } });
                 return clicked > 0;
             }
             if (typeInfo.type === 'select') return setNativeSelect(typeInfo.selectEl, clean);
             if (typeInfo.type === 'radio' || typeInfo.type === 'div' || typeInfo.type === 'unknown') {
                 // 🐛 v2.7.5: soal MULTI-JAWaban (multi=true) → klik SEMUA huruf yang disebut AI,
                 //    bukan cuma yang pertama! (kasus 14/20: benar = A+B+C tapi cuma 1 keklik)
-                const letterMatch = clean.match(/^([a-eA-E])([\.\)\:\s]|$)/); const targetLetter = letterMatch ? letterMatch[1].toLowerCase() : null; const cleanText = clean.toLowerCase().replace(/^[a-e][\.\)]\s*/i, '').trim();
+                const letterMatch = clean.match(/^([a-hA-H])([\.\)\:\s]|$)/); const targetLetter = letterMatch ? letterMatch[1].toLowerCase() : null; const cleanText = clean.toLowerCase().replace(/^[a-h][\.\)]\s*/i, '').trim();
                 if (typeInfo.multi) {
-                    let letters = ((clean.split('\n')[0] || '').match(/[a-eA-E](?=[.\)\,\s]|$)/g) || []).map(l => l.toLowerCase()); if (!letters.length) letters = (clean.match(/[a-eA-E](?=[.\)\,\s]|$)/g) || []).map(l => l.toLowerCase());   // 🩹 v2.7.6: baris 1 dulu (huruf jawaban) → penjelasan gak nyemprot
+                    let letters = ((clean.split('\n')[0] || '').match(/[a-hA-H](?=[.\)\,\s]|$)/g) || []).map(l => l.toLowerCase()); if (!letters.length) letters = (clean.match(/[a-hA-H](?=[.\)\,\s]|$)/g) || []).map(l => l.toLowerCase());   // 🩹 v2.7.6: baris 1 dulu (huruf jawaban) → penjelasan gak nyemprot
                     const valid = new Set(opts.map(o => o.letter.toLowerCase()));
                     const uniqLetters = [...new Set(letters)].filter(l => valid.has(l)).slice(0, opts.length);   // 🩹 v2.7.6: buang huruf gak ada di opsi + cap jumlah
                     if (uniqLetters.length > 1) {
@@ -1586,22 +1736,110 @@
     /* =========================================================================
        RUN
        ========================================================================= */
+    /* =========================================================================
+       🌐 GOOGLE-ONLY SOLVER (v3.0.0) — jawab dari hasil search TANPA api key.
+       Fase 1: 1 query (teks soal) → kalau tepat 1 opsi muncul di hasil → jawab.
+       Fase 2 ("prompt masing2"): tiap opsi punya query sendiri (kata-penting
+       soal + teks opsi) → skor = kepadatan kata SOAL di judul/snippet hasil.
+       Margin tipis / skor lemah → gak dijawab (biar gak ngawur).
+       Math murni & opsi gambar → null (butuh AI; google gak bisa ngitung).
+       ========================================================================= */
+    async function solveBySearch(content) {
+        const dec = (t) => t.replace(/&gt;/g, '>').replace(/&lt;/g, '<').replace(/&quot;/g, '"').replace(/&#0?39;/g, "'").replace(/&amp;/g, '&');   // 🩹 v3.0.1: &gt; &lt; di DOM situs → decode dulu
+        const txt = dec(content.text || '');
+        if (CONFIG.MATH_RE.test(txt) && !/himpunan|irisan|gabungan|kulumbuhan|union/i.test(txt)) return null;
+        const fileWords = (src) => { try { const f = decodeURIComponent((new URL(src, location.href).pathname.split('/').pop() || '')); return f.replace(/\.[a-z0-9]{2,5}$/i, '').split(/[^a-zA-Z0-9]+/).filter(w => w.length >= 3 && !/^(img|image|images|soal|gambar|photo|foto|download|thumb|thumbnail|media|asset|assets|question|quiz|no|opt|opsi)$/i.test(w)).slice(0, 5); } catch (e) { return []; } };   // 🖼️ v3.1.0: kata bermakna dari nama file gambar
+        let opts = (content.options || []).filter(o => (o.text && o.text.length >= 2) || o.imageSrc).slice(0, 6);   // 🖼️ v3.1.0: opsi GAMBAR ikut (Quizizz/Moodle opsi berupa gambar)
+        opts.forEach(o => { o.text = dec(o.text); });
+        opts.forEach(o => { if ((!o.text || o.text.trim().length < 2) && o.imageSrc) { const fw = fileWords(o.imageSrc); if (fw.length) o.text = fw.join(' '); } });   // 🖼️ v3.1.0: opsi gambar tanpa teks → pakai kata dari nama file/alt-nya buat query & skor
+        if (opts.length < 2) return null;
+        const kept = txt.split('\n').filter(l => !CONFIG.MULTI_HINT.test(l));
+        let q0 = (kept.length ? kept.join(' ') : txt).replace(/\.{2,}/g, '').trim();
+        for (const o of opts) { const t = o.text.trim(); if (t.length >= 2) q0 = q0.split(t).join(' '); }   // 🩹 v3.0.1: teks opsi yang nempel di teks soal ("…adalah jawaban. Ax > 2Bx < 2…") dibuang dari query
+        q0 = q0.replace(/(?:^|\s)[A-Ha-h](?=\s|$)/g, ' ').replace(/\s*(?:jawaban|answer)\s*\.?\s*$/i, ' ').replace(/\s+/g, ' ').trim();   // 🩹 v3.0.1: sisa huruf opsi + kata "jawaban" ikut kebuang
+        let qBase = cleanMoodleNoise(q0).substring(0, 180);   // 🩹 kalau SEMUA baris kefilter ("Pilih semua planet…" 1 baris) → pakai teks asli
+        if (qBase.length < 12 && (content.images || []).length) {   // 🖼️ v3.1.0: soal gambar — teks pendek/kosong → pakai alt + kata dari nama file gambar soal
+            const imTok = (content.images || []).map(im => (((im.alt || '') + ' ' + fileWords(im.src || '').join(' ')).trim())).filter(Boolean);
+            if (imTok.length) qBase = cleanMoodleNoise(imTok.join(' ')).substring(0, 180);
+        }
+        if (qBase.length < 12) { log('🖼️ [GoogleOnly] soal gambar murni tanpa teks/alt — butuh AI vision (isi key di popup buat soal ini)'); return null; }
+        const norm = (s) => s.toLowerCase().replace(/[^a-z0-9\u00C0-\u024F\u4E00-\u9FFF\s]/gi, ' ').replace(/\s+/g, ' ').trim();
+        const STOP = new Set('yang dari adalah ada dan atau untuk dengan ini itu merupakan soal dalam oleh pada jika maka karena tidak bukan juga akan telah sudah pernah semua setiap berapakah manakah berikan sebutkan jelaskan disebut sebagai nomor the of and or is are what which for with that this from was were has have'.split(' '));
+        const qWords = norm(qBase).split(' ').filter(w => w.length >= 3 && !STOP.has(w));
+        log('🌐 [GoogleOnly] mulai (tanpa api key):', qBase.substring(0, 70));
+        const scores = {}; let searchCount = 0;
+        const isMulti = !!(content.typeInfo && content.typeInfo.multi);
+        // FASE 1 — 1 query: teks soal doang
+        const r1 = await bridgeSearch(qBase); searchCount++;
+        const res1 = r1 && r1.src && r1.src !== 'none' ? parseSearchResults(r1.html, r1.src) : [];
+        if (res1.length) {
+            const raw1 = res1.join('\n');
+            const evRe = (t) => { const e = t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s*').trim(); return e.length < 2 ? null : new RegExp(e, 'gi'); };   // 🌐 peka tanda: 'x > 2' ≠ 'x < 2' (norm dulu ngebuang > < → padahal ITU inti soal math)
+            let bestO = null, bestN = 0, ties = 0;
+            for (const o of opts) { const re = evRe(o.text); if (!re) continue; const n = Math.min((raw1.match(re) || []).length, 5); if (n > bestN) { bestN = n; bestO = o; ties = 0; } else if (n === bestN && n > 0) ties++; }
+            if (bestO && bestN > 0 && ties === 0 && !isMulti) {
+                log('🌐 [GoogleOnly] fase-1 EVIDENCE: opsi', bestO.letter.toUpperCase(), 'muncul', bestN, 'x persis di hasil search — langsung jawab');
+                return { answer: bestO.letter, confidence: 85, model: 'google-only-f1', searches: searchCount };
+            }
+            const body = norm(raw1);
+            for (const o of opts) { const ot = norm(o.text); scores[o.letter] = ot.length >= 3 && body.includes(ot.substring(0, Math.min(60, ot.length))) ? 2 : 0; }
+            const best = Math.max.apply(null, opts.map(o => scores[o.letter] || 0));
+            const winners = opts.filter(o => scores[o.letter] === best && best > 0);
+            if (winners.length === 1 && !isMulti) {
+                log('🌐 [GoogleOnly] fase-1: opsi', winners[0].letter.toUpperCase(), 'muncul di hasil search — langsung jawab');
+                return { answer: winners[0].letter, confidence: 85, model: 'google-only-f1', searches: searchCount };
+            }
+        }
+        // FASE 2 — tiap opsi query sendiri
+        log('🌐 [GoogleOnly]' + (res1.length ? ' fase-1 ambigu/kosong →' : '') + ' fase-2 per-opsi (' + opts.length + ' query)');
+        for (const o of opts) {
+            const optWords = norm(o.text).split(' ').filter(w => w.length >= 2).slice(0, 12);
+            const oq = (qWords.join(' ') + ' ' + optWords.join(' ')).trim().substring(0, 200);
+            const r = await bridgeSearch(oq); searchCount++;
+            await sleep(400);
+            const res = r && r.src && r.src !== 'none' ? parseSearchResults(r.html, r.src) : [];
+            if (!res.length) continue;
+            const body = norm(res.join('\n'));
+            const optText = norm(o.text);
+            let sc = 0;
+            for (const w of qWords) { if (optText.includes(w)) continue; const occ = body.split(w).length - 1; if (occ) sc += 2 * Math.min(occ, 4); }   // 🌐 makin banyak kata soal muncul = makin relevan (cap 4/kata)
+            scores[o.letter] = (scores[o.letter] || 0) + sc;
+        }
+        const sorted = opts.slice().sort((a, b) => (scores[b.letter] || 0) - (scores[a.letter] || 0));
+        const top = sorted[0], second = sorted[1];
+        const tS = scores[top.letter] || 0, sS = scores[second ? second.letter : '_'] || 0;
+        if (isMulti) {
+            let picks = opts.filter(o => (scores[o.letter] || 0) >= 2).map(o => o.letter);
+            if (!picks.length) { const bs = opts.slice().sort((x, y) => (scores[y.letter] || 0) - (scores[x.letter] || 0))[0]; if ((scores[bs.letter] || 0) >= 1) picks = [bs.letter]; }   // 🌐 v3.1.0: berani (user: "jangan takut ngawur") — minimal opsi teratas ikut
+            if (!picks.length) { log('🌐 [GoogleOnly] multi: nol bukti di semua opsi'); return null; }
+            log('🌐 [GoogleOnly] multi pilih:', picks.join(', ').toUpperCase());
+            return { answer: picks, confidence: 55, model: 'google-only-multi', searches: searchCount };
+        }
+        if (tS < 2) { log('🌐 [GoogleOnly] nol bukti (skor ' + tS + ' vs ' + sS + ') — gak ada kata soal yang muncul di hasil'); return null; }   // 🌐 v3.1.0: DIBUAT BERANI — dulu margin 2x diwajibkan bikin sering nolak; sekarang jawab selama ada bukti
+        const conf = Math.max(45, Math.min(88, 55 + Math.round((tS - sS) * 2)));
+        log('🌐 [GoogleOnly] fase-2 menang:', top.letter.toUpperCase(), '(skor ' + tS + ' vs ' + sS + ', ' + searchCount + ' search)');
+        return { answer: top.letter, confidence: conf, model: 'google-only-f2', searches: searchCount };
+    }
+
     async function runAll() {
         if (state.busy) { toast('Proses...', 1000); return; }
         const qs = detectQuestions(); if (!qs.length) { toast('Tidak ada soal terdeteksi', 1500); return; }
-        if (!geminiKeys().length && !CONFIG.GROQ_API_KEY && !CONFIG.OPENROUTER_API_KEY && !localAIReady()) toast('Gak ada backend → isi Groq key / Gemini key', 5000);   // v2.5.8: gak nyesek mode Groq lagi
+        if (!geminiKeys().length && !CONFIG.GROQ_API_KEY && !CONFIG.OPENROUTER_API_KEY && !localAIReady() && CONFIG.AI_BACKEND !== 'google') toast('Gak ada backend → isi Groq key / Gemini key', 5000);   // 🩹 v3.0.1: mode GOOGLE-ONLY emang gak butuh key → jangan di-toast   // v2.5.8: gak nyesek mode Groq lagi
         state.busy = true; state.aiCallCount = 0;
+        let ok = 0, fail = 0, warn = 0, imgOK = 0; const newAI = {};   // 🩹 v2.9.1: DI LUAR try — dulu di dalam try → setelah finally `ok is not defined` (error tiap selesai run)
+        const noKey = !CONFIG.GROQ_API_KEY && !geminiKeys().length && !CONFIG.OPENROUTER_API_KEY && !CONFIG.CEREBRAS_API_KEY && !CONFIG.GITHUB_TOKEN && !localAIReady();   // 🌐 v3.0.0: gak ada key sama sekali → mode GOOGLE-ONLY
         try {
-        log('=== MULAI v' + SCRIPT_VER + ' ===  Total soal:', qs.length, '| backend:', CONFIG.AI_BACKEND, '| gemini keys:', geminiKeys().length, `(hidup: ${liveGeminiKeys().live.length})`, '| openrouter:', CONFIG.OPENROUTER_API_KEY ? 'ada' : 'kosong', '| local:', localAIReady());
+        log('=== MULAI v' + SCRIPT_VER + ' ===  Total soal:', qs.length, '| backend:', (CONFIG.AI_BACKEND === 'google' || noKey) ? '🌐 GOOGLE-ONLY (tanpa api key)' : CONFIG.AI_BACKEND, '| gemini keys:', geminiKeys().length, `(hidup: ${liveGeminiKeys().live.length})`, '| openrouter:', CONFIG.OPENROUTER_API_KEY ? 'ada' : 'kosong', '| local:', localAIReady());
         if (CONFIG.GEMINI_API_KEY) await getGeminiModelCandidates();
         state.database = await readDB(state.blobId);
-        let ok = 0, fail = 0, warn = 0, imgOK = 0; const newAI = {};
         for (let i = 0; i < qs.length; i++) {
         const root = qs[i].root; const content = extractQuestionContent(qs[i]); const hash = content.text ? hashQ(content.text) : null; const hasImg = content.images.length > 0;
             log(`[${i + 1}/${qs.length}] Tipe: ${content.typeInfo.type} | Options: ${content.options.length} | Imgs: ${content.images.length}`);
             if (content.typeInfo.type === 'unknown') { addMark(root, 'fail'); fail++; continue; }
             if (hash && state.database[hash]) { const d = state.database[hash]; if (applyAnswer(root, d.answer, content.typeInfo)) { addMark(root, 'ok'); ok++; } else { addMark(root, 'fail'); fail++; } continue; }
-            const result = await askAI(content);
+            const goOnly = CONFIG.AI_BACKEND === 'google' || noKey;   // 🌐 v3.0.0: GOOGLE-ONLY — jawab langsung dari hasil Google Search (tanpa api key)
+            let result = goOnly ? await solveBySearch(content) : null;
+            if (!result && !noKey) result = await askAI(content);   // search gak yakin & ada key → AI lanjut (search gak bisa math/soal gambar)
             if (result && result.answer) {
                 const conf = result.confidence || 50; const lowConf = conf < CONFIG.MIN_AI_CONFIDENCE;
                 if (applyAnswer(root, result.answer, content.typeInfo)) { if (lowConf) { addMark(root, 'warn'); warn++; } else { addMark(root, hasImg ? 'img' : 'ok'); if (hasImg) imgOK++; else ok++; } }
@@ -1622,6 +1860,7 @@
        ========================================================================= */
     async function init() {
         try { const m = localStorage.getItem('msb_ai_mode'); if (m && ['quality', 'gemma', 'fast', 'groq'].includes(m)) CONFIG.AI_MODE = m; } catch (e) {}
+        try { const b = localStorage.getItem('msb_backend'); if (b && ['google', 'auto'].includes(b)) CONFIG.AI_BACKEND = b; } catch (e) {}   // 🌐 v3.0.0
         await waitForDOM(); injectStyles(); applyGoneClass(); build(); state.lastBody = document.body;   // applyGoneClass dulu → refresh pas mode hidden = gak ada flicker
         keyState = loadKeyState(); saveKeyState();
         state.blobId = localStorage.getItem(CONFIG.STORAGE_KEY); if (!state.blobId) { const id = await newBlob(); if (id) { state.blobId = id; localStorage.setItem(CONFIG.STORAGE_KEY, id); } }
@@ -1645,6 +1884,12 @@
             if (!['quality', 'gemma', 'fast', 'groq'].includes(m)) return 'mode gak dikenal: ' + m + ' (pilihan: quality/gemma/fast/groq)';
             CONFIG.AI_MODE = m; geminiModelCache = null; try { localStorage.setItem('msb_ai_mode', m); } catch (e) {}
             log('🎛️ Mode AI:', m); toast('🎛️ AI: ' + m, 1500); return 'mode AI = ' + m;
+        },
+        useBackend: (b) => {   // 🌐 v3.0.0: msb.useBackend('google') = jawab pakai Google Search doang TANPA api key / 'auto' = balik normal
+            if (!['google', 'auto'].includes(b)) return 'backend gak dikenal (pilihan: google/auto)';
+            CONFIG.AI_BACKEND = b; try { localStorage.setItem('msb_backend', b); } catch (e) {}
+            log('🌐 Backend:', b === 'google' ? 'GOOGLE ONLY (tanpa api key — soal faktual)' : 'auto (AI dulu; tanpa key → google-only)');
+            toast('🌐 Backend: ' + b, 1500); return 'backend = ' + b;
         },
         addGeminiKey: (k) => {
             if (!k) return console.log('❌ kasih key-nya: msb.addGeminiKey("AQ.Ab8...")');
@@ -1760,6 +2005,7 @@
         },
         copyRoom: () => { navigator.clipboard.writeText(state.blobId); toast('Room ID dicopy!', 1500); },
         rebuild: () => { state.lastBody = null; ensureWidget(); },
+        webSearch: async (query) => { if (!query) return console.log('pakai: msb.webSearch("pertanyaanmu")'); const r = await bridgeSearch(query); if (!r || r.src === 'none') return console.log('🔎 gagal semua engine'); const res = parseSearchResults(r.html, r.src); console.log('🔎 [' + r.src + '] ' + res.length + ' hasil:'); res.forEach((x, i) => console.log('[' + (i + 1) + '] ' + x)); return res; },
         inspect: () => { const qs = detectQuestions(); console.log('=== INSPECT v' + SCRIPT_VER + ' ===  Soal:', qs.length, '| backend:', CONFIG.AI_BACKEND, '| key:', CONFIG.GEMINI_API_KEY ? 'ada' : 'kosong', '| local:', localAIReady()); if (!qs.length) return 'no questions'; const c = extractQuestionContent(qs[0]); console.log('Tipe:', c.typeInfo.type, '| Options:', c.options.length, '| Images:', c.images.length); console.log('Teks:', c.text.substring(0, 200)); return c; }
     };
 
@@ -1775,6 +2021,7 @@
                 if (incoming.length && JSON.stringify(incoming) !== JSON.stringify(geminiKeys())) { CONFIG.GEMINI_API_KEYS = incoming; keyState = freshKeyState(); saveKeyState(); geminiModelCache = null; log('🔑', incoming.length, 'Gemini key diterima dari popup'); }
             }
             if (d.mode && ['quality', 'gemma', 'fast', 'groq'].includes(d.mode) && d.mode !== CONFIG.AI_MODE) { CONFIG.AI_MODE = d.mode; geminiModelCache = null; log('🎛️ Mode AI diterima dari popup:', d.mode); }
+            if (d.backend && ['google', 'auto'].includes(d.backend) && d.backend !== CONFIG.AI_BACKEND) { CONFIG.AI_BACKEND = d.backend; log('🌐 Sumber jawaban diterima dari popup:', d.backend === 'google' ? 'GOOGLE ONLY' : 'AI'); }
         } catch (err) {}
     });
 

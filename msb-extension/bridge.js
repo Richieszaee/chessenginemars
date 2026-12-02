@@ -10,12 +10,13 @@
     /* ---- (1) key + mode sync ---- */
     function sendKeys() {
         try {
-            chrome.storage.local.get(['groq_key', 'gemini_keys', 'ai_mode'], (d) => {
+            chrome.storage.local.get(['groq_key', 'gemini_keys', 'ai_mode', 'ai_backend'], (d) => {
                 window.postMessage({
                     type: 'msb_keys',
                     groq: d.groq_key || '',
                     gemini: d.gemini_keys || [],
-                    mode: d.ai_mode || ''
+                    mode: d.ai_mode || '',
+                    backend: d.ai_backend || ''
                 }, '*');
             });
         } catch (e) { /* storage gak tersedia (mis. halaman khusus) */ }
@@ -42,6 +43,21 @@
             window.postMessage({ type: 'msb_fetch_result', id, status: r.status, body }, '*');
         } catch (err) {
             window.postMessage({ type: 'msb_fetch_result', id, status: 0, body: '', error: String((err && err.message) || err) }, '*');
+        }
+    });
+
+    /* ---- (2b) WEB SEARCH RAG relay (v2.9.0): content.js (MAIN world) gak bisa fetch
+       google.com (CORS) → minta background service worker (bebas CORS dgn host_permissions) ---- */
+    window.addEventListener('message', (e) => {
+        if (e.source !== window || !e.data || e.data.type !== 'msb_search') return;
+        const { id, query } = e.data;
+        try {
+            chrome.runtime.sendMessage({ type: 'msb_bg_search', query }, (res) => {
+                if (chrome.runtime.lastError || !res) res = { src: 'none', html: '' };
+                try { window.postMessage({ type: 'msb_search_result', id, src: res.src, html: res.html }, '*'); } catch (err) {}
+            });
+        } catch (err) {
+            try { window.postMessage({ type: 'msb_search_result', id, src: 'none', html: '' }, '*'); } catch (e2) {}
         }
     });
 

@@ -16,7 +16,7 @@ function refreshStatus() {
         const ok = !!(d.groq_key || (d.gemini_keys || []).length);
         statusEl.textContent = ok
             ? '✅ Key tersimpan — berlaku di semua situs (halaman lama: refresh sekali)'
-            : '⚠️ Belum ada key — isi Groq key dulu (gratis: console.groq.com/keys)';
+            : '⚠️ Tanpa key = mode 🌐 GOOGLE ONLY (soal faktual). Math & soal gambar butuh key (gratis: console.groq.com/keys)';
         statusEl.style.color = ok ? '#9fdca4' : '#ffcc55';
     });
 }
@@ -36,6 +36,20 @@ if (modeSel) {
     modeSel.addEventListener('change', () => {
         chrome.storage.local.set({ ai_mode: modeSel.value }, () => {
             show('🎛️ Mode AI: ' + modeSel.value + ' — halaman soal langsung kepake (tanpa refresh)');
+        });
+    });
+}
+
+
+/* ---------- SUMBER JAWABAN (AI / GOOGLE ONLY) ---------- */
+const backendSel = document.getElementById('ai-backend');
+if (backendSel) {
+    chrome.storage.local.get(['ai_backend'], (d) => { backendSel.value = d.ai_backend || 'auto'; });
+    backendSel.addEventListener('change', () => {
+        chrome.storage.local.set({ ai_backend: backendSel.value }, () => {
+            show(backendSel.value === 'google'
+                ? '🌐 GOOGLE ONLY aktif — jawab dari hasil Google Search, tanpa api key (halaman lama: refresh sekali)'
+                : '🤖 AI + Google Search aktif (halaman lama: refresh sekali)');
         });
     });
 }
