@@ -1,12 +1,11 @@
 /* ============================================================
-   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v2.9.0
+   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v2.9.1
    Content script world:MAIN. Key diisi lewat POPUP (chrome.storage
    → bridge.js → postMessage) — berlaku di semua situs.
-   v2.9.0 WEB SMART (RAG): soal → Google Search (relay bridge →
-   background service worker bebas CORS; fallback DuckDuckGo html/
-   lite) → top-6 hasil real dikirim ke AI sebagai SUMBER UTAMA →
-   Groq/Gemini jawab hurufnya. Math murni skip search (prompt math
-   + verifikasi silang). API manual: msb.webSearch("query").
+   v2.9.1 STABILITY: fix "ok is not defined" tiap selesai run
+   (deklarasi nyasar di dalam try). Verify pakai model BERBEDA +
+   jeda 800ms (dulu qwen→qwen dobel call, kena 429 RPM). Model 404
+   di-blacklist sesi. "Soal N dari M" gak bocor ke query search.
    ============================================================ */
 
 
@@ -507,8 +506,8 @@
 
     /* CACHE VERSIONING: ganti logika jawaban = naikin ini → cache lama auto-dibuang
        (jawaban lama yang salah gak kepake lagi). Harus ikut versi script. */
-    const CACHE_VER = 'msb-v2.9.0';   // 🗑️ prompt MCQ/vision berubah → semua ditanya ulang
-    const SCRIPT_VER = '2.9.0';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
+    const CACHE_VER = 'msb-v2.9.1';   // 🗑️ prompt MCQ/vision berubah → semua ditanya ulang
+    const SCRIPT_VER = '2.9.1';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
 
     /* =========================================================================
        KUOTA / KEY STATE (MODE UNLIMITED)
@@ -749,7 +748,7 @@
     }
     function getQuestionText(root) {
         const site = matchSite();
-        if (site && site.questionTextSel) { const t = q(site.questionTextSel, root); const tt = t ? cleanText(t.innerText) : ''; if (tt) return augmentMultiHint(tt, root); }   // 🩹 v2.8.2: qtext KOSONG → jangan balikin '' — lanjut ke jalur generik
+        if (site && site.questionTextSel) { const t = q(site.questionTextSel, root); const tt = t ? cleanMoodleNoise(cleanText(t.innerText)) : ''; if (tt) return augmentMultiHint(tt, root); }   // 🩹 v2.9.1: sampah UI juga kebuang di jalur profil ("Soal 3 dari 20" bocor ke query search)   // 🩹 v2.8.2: qtext KOSONG → jangan balikin '' — lanjut ke jalur generik
         // 📖 SOAL PANJANG (v2.5.2): ambil TEKS PENUH root dulu (minus opsi/input/icon) —
         //    dulu loop kandidat berhenti di paragraf pertama → AI cuma nerima pembuka doang → ngawur.
         const clone = root.cloneNode(true);
@@ -976,7 +975,7 @@
             // skip math murni (√/{1,2,3} gak ada di Google; prompt math+verif udah kuat) & soal tanpa teks
             if (CONFIG.MATH_RE.test(content.text || '') && !/(irisan|gabungan|himpunan)/i.test(content.text || '')) return '';
             if (!content.text || content.text.length < 12) return '';
-            let q = content.text.split('\n').filter(l => !CONFIG.MULTI_HINT.test(l)).join(' ').replace(/\.{2,}/g, '').trim();
+            let q = cleanMoodleNoise(content.text.split('\n').filter(l => !CONFIG.MULTI_HINT.test(l)).join(' ').replace(/\.{2,}/g, '').trim());   // 🩹 v2.9.1: "Soal 3 dari 20" gak ikut jadi query
             q = q.slice(0, 200);
             if (!q) return '';
             const r = await bridgeSearch(q);
@@ -1318,6 +1317,7 @@
        → 404 kalau di-hardcode; katalog selalu update).
        ========================================================================= */
     const providerModelCaches = {};   // per-provider cache daftar/model aktif
+    const model404 = new Set();   // 🩹 v2.9.1: model yang ketahuan 404 — di-skip sisa sesi
     const NON_CHAT_MODEL_RE = /whisper|tts|guard|embed|safety|moderation|speech|distil|prompt-/i;
     function scoreChatModel(name) {
         // prefer model gede/baru: 70b/120b/llama-4 dulu, 8b kecil di belakang
@@ -1363,6 +1363,8 @@
             if (vis.length) models = vis;
         }
         models = models.filter(n => !/gpt-oss/i.test(n));   // 🚫 v2.6.5: gpt-oss DILARANG muncul di Groq (permintaan user) — walau katalog ikut ngerelin
+        models = models.filter(n => !model404.has(n));   // 🩹 v2.9.1: model yang pernah 404 di-skip sesi ini (gak dicoba terus)
+        if (content.__skipModel && models.length > 1) { const f = models.filter(n => n !== content.__skipModel); if (f.length) models = f; }   // 🩹 v2.9.1: verify → pakai model BERBEDA
         if (!models.length) return { error: name + (hasImg ? ': gak ada model vision' : ': gagal tentukan model') };
         let lastErr = 'unknown';
         for (const model of models.slice(0, CONFIG.GEMINI_MAX_ATTEMPTS)) {
@@ -1388,7 +1390,7 @@
                     body: JSON.stringify(body)
                 });
                 if (res.status === 429) { lastErr = `${model}: rate limit (429)`; log('⚠️', lastErr); continue; }
-                if (!res.ok) { lastErr = `${model}: HTTP ${res.status}${res.status === 404 ? ' (model ketua — lewati)' : ''}`; log('❌', lastErr); continue; }
+                if (!res.ok) { if (res.status === 404) model404.add(model); lastErr = `${model}: HTTP ${res.status}${res.status === 404 ? ' (model ketua — lewati)' : ''}`; log('❌', lastErr); continue; }
                 const json = await res.json();
                 const text = json?.choices?.[0]?.message?.content || '';
                 if (!text.trim()) { lastErr = `${model}: kosong`; log('⚠️', lastErr); continue; }
@@ -1506,7 +1508,8 @@
             const multiQ = !!(c && c.typeInfo && (c.typeInfo.type === 'checkbox' || c.typeInfo.multi));   // 🩹 v2.8.4: multi-jawaban = rawan "AI jawab 1 huruf padahal banyak yang benar" → wajib dicek
             if (!mathQ && !multiQ && (r.confidence || 50) >= CONFIG.VERIFY_BELOW) return r;   // 🧮 v2.8.1: soal MATH selalu dicek ulang — dulu jawaban confident tapi salah (3√2×√6 → "6") lolos tanpa verifikasi
             if (state.aiCallCount >= CONFIG.MAX_AI_CALLS) return r;
-            const vc = { ...c, __verify: r.answer };
+            await sleep(800);   // 🩹 v2.9.1: jeda sebelum verify — 2 call beruntun kena 429 RPM (log user)
+            const vc = { ...c, __verify: r.answer, __skipModel: r.model };   // 🩹 v2.9.1: verify pakai model BERBEDA — dulu qwen→qwen dobel call tanpa nilai tambah
             log(mathQ ? `🧮 Soal math — verifikasi silang WAJIB: cek ulang jawaban "${r.answer}"` : multiQ ? `☑️ Soal multi-jawaban — verifikasi silang: cek ulang jawaban "${r.answer}"` : `🔍 Verifikasi (confidence ${r.confidence} < ${CONFIG.VERIFY_BELOW}): cek ulang jawaban "${r.answer}"`);
             // 🔀 VERIFIKASI SILANG (v2.7.0): pakai keluarga model BERBEDA dari yang menjawab
             const fromGroq = r.model && /llama|groq|qwen|compound/i.test(r.model);
@@ -1733,11 +1736,11 @@
         const qs = detectQuestions(); if (!qs.length) { toast('Tidak ada soal terdeteksi', 1500); return; }
         if (!geminiKeys().length && !CONFIG.GROQ_API_KEY && !CONFIG.OPENROUTER_API_KEY && !localAIReady()) toast('Gak ada backend → isi Groq key / Gemini key', 5000);   // v2.5.8: gak nyesek mode Groq lagi
         state.busy = true; state.aiCallCount = 0;
+        let ok = 0, fail = 0, warn = 0, imgOK = 0; const newAI = {};   // 🩹 v2.9.1: DI LUAR try — dulu di dalam try → setelah finally `ok is not defined` (error tiap selesai run)
         try {
         log('=== MULAI v' + SCRIPT_VER + ' ===  Total soal:', qs.length, '| backend:', CONFIG.AI_BACKEND, '| gemini keys:', geminiKeys().length, `(hidup: ${liveGeminiKeys().live.length})`, '| openrouter:', CONFIG.OPENROUTER_API_KEY ? 'ada' : 'kosong', '| local:', localAIReady());
         if (CONFIG.GEMINI_API_KEY) await getGeminiModelCandidates();
         state.database = await readDB(state.blobId);
-        let ok = 0, fail = 0, warn = 0, imgOK = 0; const newAI = {};
         for (let i = 0; i < qs.length; i++) {
         const root = qs[i].root; const content = extractQuestionContent(qs[i]); const hash = content.text ? hashQ(content.text) : null; const hasImg = content.images.length > 0;
             log(`[${i + 1}/${qs.length}] Tipe: ${content.typeInfo.type} | Options: ${content.options.length} | Imgs: ${content.images.length}`);
