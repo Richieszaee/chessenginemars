@@ -1,28 +1,25 @@
 /* ============================================================
-   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v3.2.2
+   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v3.2.3
    Content script world:MAIN. Key diisi lewat POPUP (chrome.storage
    → bridge.js → postMessage) — berlaku di semua situs (Quizizz/
    Wayground, Extraordinary CBT, Moodle, Google Forms).
-   v3.2.2 CLOZE/MATCHING + AI PINTAR (dari user: quiz-nya ada tipe
-   MC DAN "choose"/dropdown):
-   1. 🧩 CLOZE: dropdown inline di tengah .qtext → semua blank
-      terdeteksi dgn opsi masing-masing + konteks prev/next, teks
-      soal bertanda [1][2]; dulu cuma select pertama, blank lain
-      TAK TERJAWAB.
-   2. 🧩 MATCHING: dropdown per-baris tabel (jodohkan) → sama.
-   3. 🧩 PROMPT per-blank: [BLANK N] + konteks + Choices → output
-      "1: <pilihan persis>" per baris; apply via setNativeSelect
-      fuzzy-match ≥70 utk SEMUA dropdown.
-   4. 🧠 PROMPT PINTAR utk semua tipe: "ANALISIS:" 1-2 kalimat
-      alasan dulu → baru "JAWABAN: <huruf>" + "CONFIDENCE:" (CoT
-      terbukti naikkan akurasi Llama/qwen); parser ambil baris
-      JAWABAN terakhir (format lama tetap diterima); tips kaidah
-      bahasa Indonesia utk soal "bagian mana/jenis paragraf".
-   5. 🧩 cloze/matching = AI-only (search per-blank gak akurat);
-      prefix "JAWABAN:" dibuang sebelum apply (kata 'JAWABAN'
-      nyemprot deteksi huruf opsi!).
-   Test 51/51 PASS (parse 8, solver 18, LocalMath 14, DuckAI 3,
-   cloze/matching jsdom 8).
+   v3.2.3 IMAGE FAST-PATH (dari user: soal dgn gambar sumber
+   seperti halaman buku di-scan "jadi lama"):
+   1. 🖼️ Encode gambar: estimasi kualitas LANGSUNG (pangkat 0.75)
+      — dulu loop turun 0.05/0.1 per iterasi = JPEG di-encode 3-4x
+      per gambar. Sekarang max 2 re-encode, floor tetap 0.75
+      (gak buram).
+   2. 🖼️ MAX_IMAGE_DIM 2048 → 1600 (vision model downscale
+      internal juga; upload ±4x lebih kecil → vision call nendang).
+   3. 🖼️ Soal gambar GAK di-verify dobel lagi (dobel call vision =
+      sumber utama "jadi lama") — kecuali confidence < 45.
+   4. 🖼️ Keyless + gambar soal + opsi teks → fase-2 per-opsi
+      (5-6 search + pacing) di-SKIP — search gak bisa baca gambar,
+      cuma buang ±5-8 dtk per soal. 1 search fase-1 + fallback ⚠.
+   Fitur v3.1.1–v3.2.2 tetap utuh (cloze/matching, ensemble,
+   compound, himpunan, Diag, clear-cache).
+   Test 60/60 PASS (solver 19, LocalMath 14, DuckAI 3, parse 8,
+   cloze/matching 16).
    ============================================================ */
 
 
@@ -500,7 +497,7 @@
         MAX_IMAGES: 4,
         IMAGE_QUALITY: 0.9,
         MIN_IMAGE_QUALITY: 0.75,      // 🖼️ v2.7.1: kompresi GAK BOLEH turun di bawah ini (dulu sampe 0.5 → buram)
-        MAX_IMAGE_DIM: 2048,
+        MAX_IMAGE_DIM: 1600,         // 🖼️ v3.2.3: 2048 → 1600 (vision model downscale internal kok; upload 4x lebih kecil — keluhan user 'jadi lama')
         MAX_IMAGE_KB: 1200,
         MAX_TOTAL_ATTS: 5,            // 🖼️ v2.8.0: max TOTAL gambar/request (Groq llama-4 limit 5; dulu bisa 9 → 400 error → soal gagal total)
         ATTS_KB_BUDGET: 4200,         // 🖼️ v2.8.0: budget KB total semua gambar → per-gambar di-scale biar payload gak bengkak
@@ -525,7 +522,7 @@
     /* CACHE VERSIONING: ganti logika jawaban = naikin ini → cache lama auto-dibuang
        (jawaban lama yang salah gak kepake lagi). Harus ikut versi script. */
     const CACHE_VER = 'msb-v3.1.1';   // 🗑️ prompt MCQ/vision berubah → semua ditanya ulang
-    const SCRIPT_VER = '3.2.2';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
+    const SCRIPT_VER = '3.2.3';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
 
     /* =========================================================================
        KUOTA / KEY STATE (MODE UNLIMITED)
@@ -1097,7 +1094,10 @@
         log('🖼️ gambar GAGAL load total: ' + src.slice(0, 90));
         return null;
     }
-    function imgElementToBase64(img, kb) { const KB = kb || CONFIG.MAX_IMAGE_KB; try { let w = img.naturalWidth || img.width, h = img.naturalHeight || img.height; const canvas = document.createElement('canvas'); if (w > CONFIG.MAX_IMAGE_DIM || h > CONFIG.MAX_IMAGE_DIM) { const scale = CONFIG.MAX_IMAGE_DIM / Math.max(w, h); w = Math.floor(w * scale); h = Math.floor(h * scale); } canvas.width = w; canvas.height = h; const ctx = canvas.getContext('2d'); ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, canvas.width, canvas.height); ctx.drawImage(img, 0, 0, w, h); let q = CONFIG.IMAGE_QUALITY, dataUrl = canvas.toDataURL('image/jpeg', q); while (dataUrl.length > KB * 1024 && q > CONFIG.MIN_IMAGE_QUALITY) { q -= 0.05; dataUrl = canvas.toDataURL('image/jpeg', q); } return dataUrl; } catch (e) { return null; } }
+    function imgElementToBase64(img, kb) { const KB = kb || CONFIG.MAX_IMAGE_KB; try { let w = img.naturalWidth || img.width, h = img.naturalHeight || img.height; const canvas = document.createElement('canvas'); if (w > CONFIG.MAX_IMAGE_DIM || h > CONFIG.MAX_IMAGE_DIM) { const scale = CONFIG.MAX_IMAGE_DIM / Math.max(w, h); w = Math.floor(w * scale); h = Math.floor(h * scale); } canvas.width = w; canvas.height = h; const ctx = canvas.getContext('2d'); ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, canvas.width, canvas.height); ctx.drawImage(img, 0, 0, w, h); let q = CONFIG.IMAGE_QUALITY, dataUrl = canvas.toDataURL('image/jpeg', q);   // 🖼️ v3.2.3 FAST-PATH: estimasi kualitas langsung dgn pangkat 0.75 (dulu loop -0.05 = encode berulang 3-4x → soal gambar jadi LAMA); max 2 re-encode
+if (dataUrl.length > KB * 1024) { q = Math.max(CONFIG.MIN_IMAGE_QUALITY, q * Math.pow((KB * 1024) / dataUrl.length, 0.75)); dataUrl = canvas.toDataURL('image/jpeg', q); }
+if (dataUrl.length > KB * 1024 && q > CONFIG.MIN_IMAGE_QUALITY) { q = CONFIG.MIN_IMAGE_QUALITY; dataUrl = canvas.toDataURL('image/jpeg', q); }
+return dataUrl; } catch (e) { return null; } }
     /* 🖼️ v2.7.1: encode SETIAP gambar TERPISAH resolusi tinggi — dulu digabung 1 canvas
        + di-scale barengan → tiap gambar cuma dapat sebagian resolusi → teks kecil buram */
     async function imagesToBase64List(images, kbPer) {
@@ -1140,7 +1140,10 @@
             const canvas = document.createElement('canvas'); canvas.width = maxW; canvas.height = totalH + loaded.length * labelH; const ctx = canvas.getContext('2d'); ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, canvas.width, canvas.height);
             let y = 0; loaded.forEach((l, i) => { ctx.fillStyle = '#000'; ctx.font = 'bold 14px Arial'; ctx.fillText(`Image ${i + 1}`, 8, y + 18); y += labelH; ctx.drawImage(l, 0, y); y += (l.naturalHeight || l.height) + pad; });
             let rc = canvas; if (canvas.width > CONFIG.MAX_IMAGE_DIM || canvas.height > CONFIG.MAX_IMAGE_DIM) { const scale = CONFIG.MAX_IMAGE_DIM / Math.max(canvas.width, canvas.height); const nc = document.createElement('canvas'); nc.width = Math.floor(canvas.width * scale); nc.height = Math.floor(canvas.height * scale); const nctx = nc.getContext('2d'); nctx.fillStyle = '#ffffff'; nctx.fillRect(0, 0, nc.width, nc.height); nctx.drawImage(canvas, 0, 0, nc.width, nc.height); rc = nc; }
-            let q = CONFIG.IMAGE_QUALITY, dataUrl = rc.toDataURL('image/jpeg', q); while (dataUrl.length > CONFIG.MAX_IMAGE_KB * 1024 && q > 0.5) { q -= 0.1; dataUrl = rc.toDataURL('image/jpeg', q); } return dataUrl;
+            let q = CONFIG.IMAGE_QUALITY, dataUrl = rc.toDataURL('image/jpeg', q);   // 🖼️ v3.2.3 FAST-PATH: estimasi langsung (dulu loop -0.1 sampe 0.5 → buram + lambat)
+if (dataUrl.length > CONFIG.MAX_IMAGE_KB * 1024) { q = Math.max(CONFIG.MIN_IMAGE_QUALITY, q * Math.pow((CONFIG.MAX_IMAGE_KB * 1024) / dataUrl.length, 0.75)); dataUrl = rc.toDataURL('image/jpeg', q); }
+if (dataUrl.length > CONFIG.MAX_IMAGE_KB * 1024 && q > CONFIG.MIN_IMAGE_QUALITY) { q = CONFIG.MIN_IMAGE_QUALITY; dataUrl = rc.toDataURL('image/jpeg', q); }
+return dataUrl;
         } catch (e) { log('❌ Combine error:', e); return null; }
     }
 
@@ -1632,6 +1635,7 @@
             const mathQ = CONFIG.MATH_RE.test((c && c.text) || '');
             const multiQ = !!(c && c.typeInfo && (c.typeInfo.type === 'checkbox' || c.typeInfo.multi));   // 🩹 v2.8.4: multi-jawaban = rawan "AI jawab 1 huruf padahal banyak yang benar" → wajib dicek
             if (!mathQ && !multiQ && (r.confidence || 50) >= CONFIG.VERIFY_BELOW) return r;   // 🧮 v2.8.1: soal MATH selalu dicek ulang — dulu jawaban confident tapi salah (3√2×√6 → "6") lolos tanpa verifikasi
+            if (!mathQ && !multiQ && (c && c.images && c.images.length) && (r.confidence || 50) >= 45) return r;   // 🖼️ v3.2.3: soal gambar gak di-verify dobel (dobel call vision = keluhan user 'jadi lama') — kecuali conf < 45
             if (state.aiCallCount >= CONFIG.MAX_AI_CALLS) return r;
             await sleep(800);   // 🩹 v2.9.1: jeda sebelum verify — 2 call beruntun kena 429 RPM (log user)
             const vc = { ...c, __verify: r.answer, __skipModel: r.model };   // 🩹 v2.9.1: verify pakai model BERBEDA — dulu qwen→qwen dobel call tanpa nilai tambah
@@ -1994,6 +1998,7 @@
         const preOpts = (content.options || []).map(o => ({ letter: o.letter, text: dec(o.text || '') })).filter(o => o.text && o.text.length >= 1).slice(0, 6);
         const isMulti = !!(content.typeInfo && (content.typeInfo.multi || content.typeInfo.type === 'checkbox'));   // 🩹 v3.1.8: checkbox selalu multi (dideklarasi awal — dipakai hook duck.ai)
         const isCloze = !!(content.typeInfo && (content.typeInfo.type === 'cloze' || content.typeInfo.type === 'matching'));   // 🧩 v3.2.2
+        const noKeyS = !CONFIG.GROQ_API_KEY && !(typeof geminiKeys === 'function' && geminiKeys().length) && !CONFIG.OPENROUTER_API_KEY && !CONFIG.CEREBRAS_API_KEY && !CONFIG.GITHUB_TOKEN && !(typeof localAIReady === 'function' && localAIReady());   // 🖼️ v3.2.3
         const lm = (!isCloze) && tryLocalMath(content, preOpts); if (lm) return lm;   // 🧮 v3.1.3: linier sederhana dijawab deterministik dulu (murah & selalu benar)
         let daMulti = null; let daSingle = null; let rSearch = null;   // 🤝 v3.2.1 ENSEMBLE: jawaban duck.ai (keyless) dicek silang dgn bukti search — bukan dipakai mentah-mentah
         if (!content.__verify && !(content.images || []).length) {
@@ -2046,8 +2051,8 @@
                 rSearch = { answer: winners[0].letter, confidence: 85, model: 'google-only-f1', searches: searchCount };
             }
         }
-        // FASE 2 — tiap opsi query sendiri (skip kalau fase-1 udah unik)
-        if (!rSearch) {
+        // FASE 2 — tiap opsi query sendiri (skip kalau fase-1 udah unik / soal gambar keyless)
+        if (!rSearch && !(noKeyS && (content.images || []).length && !opts.some((o) => o.imageSrc))) {   // 🖼️ v3.2.3: gambar soal + tanpa key + opsi teks → fase-2 PERCUMA (search gak bisa baca gambar) → skip 5-6 search + pacing = 'jadi lama' hilang
         log('🌐 [GoogleOnly]' + (res1.length ? ' fase-1 ambigu (' + res1.length + ' hasil) →' : ' fase-1 KOSONG (halaman hasil gak ke-parse / engine diblok) →') + ' fase-2 per-opsi (' + opts.length + ' query)');
         for (const o of opts) {
             const optWords = norm(o.text).split(' ').filter(w => w.length >= 2).slice(0, 12);
