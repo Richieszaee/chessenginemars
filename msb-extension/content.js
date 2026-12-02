@@ -1,15 +1,17 @@
 /* ============================================================
-   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v3.1.5
+   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v3.1.6
    Content script world:MAIN. Key diisi lewat POPUP (chrome.storage
    → bridge.js → postMessage) — berlaku di semua situs (Quizizz/
    Wayground, Extraordinary CBT, Moodle, Google Forms).
-   v3.1.5 FREE-AI (ide user: "pakai AI gratis dari browser"):
-   🤖 DUCK.AI — AI GRATIS TANPA KEY (duck.ai via background SW):
-   mode tanpa key = LocalMath → duck.ai → Google-search scoring →
-   Pollinations. Mode AI: duck.ai jadi penyelamat terakhir chain.
-   🧠 Groq katalog di-refresh: llama-3.3/llama-4/compound dst. di-
-   shutdown Groq (Jul-Sep 2026) — yang tersisa: qwen/qwen3.8-27b.
-   6 engine search + rotasi, LocalMath, cache persisten tetap.
+   v3.1.6 FIX "multiple choice gak bisa": duck.ai yang diblok
+   jaringan bikin TIAP soal nunggu 20 dtk & gak pernah di-skip →
+   sekarang fail-fast 12 dtk + cooldown 3 menit (soal berikutnya
+   langsung lewat ke search/AI, gak nunggu), soal gambar di-skip
+   dari duck.ai (text-only). Teruji: cooldown 3/3, solver 13/13,
+   LocalMath 9/9.
+   v3.1.5 FREE-AI: duck.ai gratis tanpa key + katalog Groq 2026
+   (qwen3.8-27b). v3.1.4: 6 engine + rotasi. v3.1.3: LocalMath.
+   v3.1.2: Bing. v3.1.1: validasi+retry, cache persisten.
    ============================================================ */
 
 
@@ -512,7 +514,7 @@
     /* CACHE VERSIONING: ganti logika jawaban = naikin ini → cache lama auto-dibuang
        (jawaban lama yang salah gak kepake lagi). Harus ikut versi script. */
     const CACHE_VER = 'msb-v3.1.1';   // 🗑️ prompt MCQ/vision berubah → semua ditanya ulang
-    const SCRIPT_VER = '3.1.5';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
+    const SCRIPT_VER = '3.1.6';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
 
     /* =========================================================================
        KUOTA / KEY STATE (MODE UNLIMITED)
@@ -987,7 +989,7 @@
     }
     /* 🤖 DUCK.AI RELAY (v3.1.5) — AI GRATIS tanpa key lewat background SW
        (duckduckgo.com/duckchat: status → token x-vqd-4 → chat SSE). */
-    let duckSeq = 0; const duckPending = new Map();
+    let duckSeq = 0; const duckPending = new Map(); let duckCoolUntil = 0;   // 🩹 v3.1.6: cooldown duck.ai — dulu tiap soal nunggu 20 dtk kalau duck.ai diblok jaringan (multiple choice keliatan mentok)
     window.addEventListener('message', e => {
         if (e.source !== window || !e.data || e.data.type !== 'msb_duckai_result') return;
         const p = duckPending.get(e.data.id); if (!p) return;
@@ -996,7 +998,7 @@
     function bridgeDuckAI(prompt) {
         return new Promise(resolve => {
             const id = 'd' + (++duckSeq) + '_' + Date.now();
-            const t = setTimeout(() => { duckPending.delete(id); resolve(null); }, 20000);
+            const t = setTimeout(() => { duckPending.delete(id); resolve(null); }, 12000);   // 🩹 v3.1.6: fail-fast 12 dtk (dulu 20)
             duckPending.set(id, r => { clearTimeout(t); resolve(r); });
             try { window.postMessage({ type: 'msb_duckai', id, prompt }, '*'); } catch (e) { clearTimeout(t); duckPending.delete(id); resolve(null); }
         });
@@ -1490,9 +1492,11 @@
        askAI (setelah semua provider) sebagai penyelamat terakhir keyless. */
     async function askAIDuckAI(content) {
         if (keyState.dead['DuckAI']) return { error: 'DuckAI dimatikan hari ini (gagal berulang) — msb.resetQuota() buat reset' };
+        if (Date.now() < duckCoolUntil) return { error: 'duck.ai cooldown 3 menit (baru saja gagal — di-skip instan, gak buang waktu tiap soal)' };   // 🩹 v3.1.6
         const prompt = buildPrompt(content);
         const r = await bridgeDuckAI(prompt);
-        if (!r || !r.ok || !r.text) return { error: 'duck.ai gak balas (' + ((r && r.error) || 'timeout/blok jaringan') + ')' };
+        if (!r || !r.ok || !r.text) { duckCoolUntil = Date.now() + 180000; log('🤖 duck.ai gak balas (' + ((r && r.error) || 'timeout/blok jaringan') + ') → cooldown 3 menit, jawab lewat search/AI dulu'); return { error: 'duck.ai gak balas (' + ((r && r.error) || 'timeout/blok jaringan') + ')' }; }
+        duckCoolUntil = 0;   // sukses → cooldown dicabut
         const parsed = parseAIResponse(r.text); if (parsed.error) return parsed;
         return { ...parsed, model: 'duckai:' + (r.model || 'duck') };
     }
@@ -1858,7 +1862,7 @@
         const txt = dec(content.text || '');
         const preOpts = (content.options || []).map(o => ({ letter: o.letter, text: dec(o.text || '') })).filter(o => o.text && o.text.length >= 1).slice(0, 6);
         const lm = tryLocalMath(content, preOpts); if (lm) return lm;   // 🧮 v3.1.3: linier sederhana dijawab deterministik dulu (murah & selalu benar)
-        if (!content.__verify) { const da = await askAIDuckAI(content); if (da && da.answer) { log('🤖 [DuckAI] AI gratis (tanpa key) jawab:', String(da.answer).toUpperCase(), '(' + da.model + ')'); return { ...da, searches: 0 }; } }   // 🤖 v3.1.5: duck.ai dulu — gak ada throttle search; kalau gagal/blok → lanjut search
+        if (!content.__verify && !(content.images || []).length) { const da = await askAIDuckAI(content); if (da && da.answer) { log('🤖 [DuckAI] AI gratis (tanpa key) jawab:', String(da.answer).toUpperCase(), '(' + da.model + ')'); return { ...da, searches: 0 }; } }   // 🤖 v3.1.5 duck.ai dulu; 🩹 v3.1.6: skip soal gambar (text-only) + fail-fast cooldown
 
         if (CONFIG.MATH_RE.test(txt) && !/himpunan|irisan|gabungan|kulumbuhan|union/i.test(txt)) return null;
         const fileWords = (src) => { try { const f = decodeURIComponent((new URL(src, location.href).pathname.split('/').pop() || '')); return f.replace(/\.[a-z0-9]{2,5}$/i, '').split(/[^a-zA-Z0-9]+/).filter(w => w.length >= 3 && !/^(img|image|images|soal|gambar|photo|foto|download|thumb|thumbnail|media|asset|assets|question|quiz|no|opt|opsi)$/i.test(w)).slice(0, 5); } catch (e) { return []; } };   // 🖼️ v3.1.0: kata bermakna dari nama file gambar
