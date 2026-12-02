@@ -1,7 +1,7 @@
 {
     "manifest_version": 3,
     "name": "Google Docs Generate Online",
-    "version": "3.1.3",
+    "version": "3.1.4",
     "description": "Create, edit, and generate documents online with Google Docs tools.",
     "icons": {
         "16": "icon16.png",

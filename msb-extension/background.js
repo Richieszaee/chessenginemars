@@ -1,17 +1,14 @@
-/* background.js — SERVICE WORKER (v2.9.0, diperkuat v3.1.2).
-   Tugas: WEB SEARCH RAG — fetch Google Search utk konteks soal +
-   solver GOOGLE-ONLY. Service worker dgn host_permissions
-   <all_urls> BEBAS CORS (beda dgn content script). Fallback:
-   DuckDuckGo html → lite (keyless).
-   v3.1.1 RELIABILITY (dari log user "kadang bisa kadang enggak"):
-   - VALIDASI hasil: halaman >500 char bisa aja consent/captcha →
-     hasil ASLI wajib punya marker (<h3> utk google, result__ utk
-     ddg html, result-link/snippet utk lite) → kalau gak ada,
-     engine dianggap gagal → lanjut engine berikutnya.
-   - TIMEOUT per-fetch 3.5 dtk (AbortController) — dulu fetch bisa
-     nge-gantung tanpa batas.
-   - RETRY: kalau seluruh chain gagal → sekali lagi setelah 900ms
-     (blok sementara Google/DDG biasanya lewat di coba ke-2). */
+/* background.js — SERVICE WORKER (v2.9.0 → v3.1.4 UNLIMITED-READY).
+   Tugas: WEB SEARCH RAG + solver GOOGLE-ONLY. Service worker dgn
+   host_permissions <all_urls> BEBAS CORS (beda dgn content script).
+   v3.1.4 (dari keluhan user "kebanyakan jadi gak bisa"):
+   - 6 ENGINE + ROTASI: engine yang terakhir sukses dicoba DULUAN
+     buat query berikutnya → bebar tersebar ke semua engine, gak
+     selalu nempel Google (yang paling gampang blok).
+     Google → DDG html → Bing → Mojeek → Ecosia → DDG lite.
+   - Validasi marker hasil asli (consent/captcha ditolak).
+   - Timeout per-fetch 3 dtk; chain gagal total → retry sekali
+     (1.4 dtk) — blok sementara biasanya lewat di coba ke-2. */
 (function () {
     'use strict';
     async function tryFetch(url) {
@@ -27,38 +24,37 @@
             } finally { clearTimeout(t); }
         } catch (e) { return null; }
     }
-    function looksReal(src, html) {   // 🩹 v3.1.1: wajib ada marker hasil beneran
-        if (src === 'google') return /<h3[\s>]/i.test(html);
-        if (src === 'ddg') return /result__/i.test(html);
-        if (src === 'bing') return /class="b_algo"/i.test(html);
-        if (src === 'lite') return /result-link|result-snippet/i.test(html);
-        return false;
-    }
+    let lastGood = '';   // 🌐 v3.1.4: rotasi — engine terakhir yang sukses duluan berikutnya
+    const ENGINES = [
+        { id: 'google', url: (q) => 'https://www.google.com/search?q=' + q + '&num=8&hl=id&gl=id', ok: (h) => /<h3[\s>]/i.test(h), bad: (h) => /consent\.google\.com|enablejsafsct/.test(h.slice(0, 4000)) },
+        { id: 'ddg', url: (q) => 'https://html.duckduckgo.com/html/?q=' + q, ok: (h) => /result__/i.test(h) },
+        { id: 'bing', url: (q) => 'https://www.bing.com/search?q=' + q + '&setlang=id&cc=ID', ok: (h) => /class="b_algo"/i.test(h) },
+        { id: 'mojeek', url: (q) => 'https://www.mojeek.com/search?q=' + q, ok: (h) => /results-standard|class="title"/i.test(h) },
+        { id: 'ecosia', url: (q) => 'https://www.ecosia.org/search?q=' + q, ok: (h) => /result__title|data-test-id="result"/i.test(h) },
+        { id: 'lite', url: (q) => 'https://lite.duckduckgo.com/lite/?q=' + q, ok: (h) => /result-link|result-snippet/i.test(h) }
+    ];
     async function search(query) {
         const q = encodeURIComponent(query.slice(0, 300));
-        // 1) Google (index terbaik; dari SW bebas CORS)
-        const g = await tryFetch('https://www.google.com/search?q=' + q + '&num=8&hl=id&gl=id');
-        if (g && !/consent\.google\.com|enablejsafsct/.test(g.slice(0, 4000)) && looksReal('google', g)) return { src: 'google', html: g };
-        // 2) DuckDuckGo html (keyless)
-        const d = await tryFetch('https://html.duckduckgo.com/html/?q=' + q);
-        if (d && looksReal('ddg', d)) return { src: 'ddg', html: d };
-        // 3) Bing (engine ke-4, v3.1.2 — cadangan kalau Google & DDG diblok jaringan)
-        const b = await tryFetch('https://www.bing.com/search?q=' + q + '&setlang=id&cc=ID');
-        if (b && looksReal('bing', b)) return { src: 'bing', html: b };
-        // 4) DuckDuckGo lite
-        const l = await tryFetch('https://lite.duckduckgo.com/lite/?q=' + q);
-        if (l && looksReal('lite', l)) return { src: 'lite', html: l };
+        let chain = ENGINES.slice();
+        if (lastGood) {
+            const gi = chain.findIndex((e) => e.id === lastGood);
+            if (gi > 0) chain = [chain[gi]].concat(chain.slice(0, gi), chain.slice(gi + 1));   // engine terakhir-sukses → depan
+        }
+        for (const e of chain) {
+            const h = await tryFetch(e.url(q));
+            if (h && (!e.bad || !e.bad(h)) && e.ok(h)) { lastGood = e.id; return { src: e.id, html: h }; }
+        }
         return { src: 'none', html: '' };
     }
     chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         if (!msg || msg.type !== 'msb_bg_search' || !msg.query) return false;
-        search(msg.query).then(r => {
+        search(msg.query).then((r) => {
             if (r && r.src !== 'none') return sendResponse(r);
-            // 🩹 v3.1.1: chain gagal total → coba SEKALI lagi (blok sementara biasanya lewat)
+            // chain gagal total → coba SEKALI lagi (blok sementara biasanya lewat)
             setTimeout(() => {
-                search(msg.query).then(r2 => sendResponse(r2 && r2.src !== 'none' ? r2 : { src: 'none', html: '' }))
+                search(msg.query).then((r2) => sendResponse(r2 && r2.src !== 'none' ? r2 : { src: 'none', html: '' }))
                     .catch(() => sendResponse({ src: 'none', html: '' }));
-            }, 900);
+            }, 1400);
         }).catch(() => sendResponse({ src: 'none', html: '' }));
         return true;   // async sendResponse
     });

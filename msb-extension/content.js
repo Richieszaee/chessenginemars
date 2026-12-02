@@ -1,16 +1,16 @@
 /* ============================================================
-   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v3.1.3
+   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v3.1.4
    Content script world:MAIN. Key diisi lewat POPUP (chrome.storage
    → bridge.js → postMessage) — berlaku di semua situs (Quizizz/
    Wayground, Extraordinary CBT, Moodle, Google Forms).
-   v3.1.3 LOCAL MATH: persamaan/pertidaksamaan linier 1 variabel
-   (2x + 3 > 7, 5 - x < 2x + 8, 2x = 6, dst.) DIHITUNG LOKAL di
-   browser — deterministik, tanpa AI/search, selalu benar (motif:
-   kuis user 9/10, no.1 salah karna snippet "soal kembar" 2x+3<7
-   → x<2 lebih banyak muncul di Google). Hanya jawab kalau parse
-   bersih & hasil PERSIS cocok 1 opsi; selain itu search/AI.
-   v3.1.1/3.1.2 tetap: validasi+retry search (Google→DDG→Bing→
-   lite), cache antar versi, solver berani, soal gambar.
+   v3.1.4 UNLIMITED-READY (dari user: "kebanyakan jadi gak bisa"):
+   - 6 engine search dgn ROTASI (engine terakhir-sukses dicoba
+     duluan → bebar tersebar): Google → DDG html → Bing → Mojeek →
+     Ecosia → DDG lite, semua marker-validasi + retry.
+   - Pacing acak antar search (anti pola-mesin diblok).
+   - Groq 429 → hormati retry-after + cooldown 3x beruntun (gak
+     buang kuota). LocalMath (linier = gratis & selalu benar) +
+     cache persisten = makin sedikit call ke internet.
    ============================================================ */
 
 
@@ -512,7 +512,7 @@
     /* CACHE VERSIONING: ganti logika jawaban = naikin ini → cache lama auto-dibuang
        (jawaban lama yang salah gak kepake lagi). Harus ikut versi script. */
     const CACHE_VER = 'msb-v3.1.1';   // 🗑️ prompt MCQ/vision berubah → semua ditanya ulang
-    const SCRIPT_VER = '3.1.3';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
+    const SCRIPT_VER = '3.1.4';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
 
     /* =========================================================================
        KUOTA / KEY STATE (MODE UNLIMITED)
@@ -963,16 +963,24 @@
                 const res = doc.querySelectorAll('.result, .web-result');
                 res.forEach(r => push(r.querySelector('.result__a')?.textContent, r.querySelector('.result__snippet')?.textContent));
                 if (!out.length) doc.querySelectorAll('td.result-snippet').forEach(td => { const a = td.closest('tr')?.previousElementSibling?.querySelector('.result-link'); push(a?.textContent, td.textContent); });
+            } else if (src === 'mojeek') {   // 🌐 v3.1.4: engine ke-5 — ul.results-standard > li (a.title + p.s)
+                doc.querySelectorAll('ul.results-standard li').forEach(li => push(li.querySelector('a.title')?.textContent, li.querySelector('p.s')?.textContent || li.innerText.slice(0, 380)));
+                if (!out.length) doc.querySelectorAll('a.title').forEach(a => push(a.textContent, a.closest('li')?.innerText.slice(0, 380)));
+            } else if (src === 'ecosia') {   // 🌐 v3.1.4: engine ke-6 (ditenagai Bing)
+                doc.querySelectorAll('div.result__main, article.result, div.result').forEach(r => push(r.querySelector('h2, a[data-test-id="result-link"]')?.textContent, r.querySelector('p, .result__description, .result__snippet')?.textContent || r.innerText.slice(0, 380)));
             } else {   // google: pasangkan h3 (judul) + snippet di blok yang sama
                 doc.querySelectorAll('h3').forEach(h3 => {
                     let block = h3.closest('div.g, div.MjjYud, div[data-hveid], td') || h3.parentElement;
                     if (!block) return;
                     push(h3.textContent, block.querySelector('.VwiC3b, [data-sncf], .ISZrtb, .st')?.textContent || block.innerText.slice(0, 380));
                 });
-                if (!out.length) {   // fallback mentah: potongan teks halaman
-                    const txt = doc.body.innerText.replace(/\s+/g, ' ').slice(0, 3000);
-                    txt.split(/\s{2,}/).forEach(chunk => { if (chunk.length > 60 && chunk.length < 420) push('', chunk); });
-                }
+            }
+            if (!out.length) {   // 🌐 v3.1.4: fallback universal — h2 + teks blok (engine apapun)
+                doc.querySelectorAll('h2').forEach(h2 => push(h2.textContent, h2.closest('li, article, div')?.innerText.slice(0, 380)));
+            }
+            if (!out.length) {   // fallback mentah terakhir: potongan teks halaman
+                const txt = doc.body.innerText.replace(/\s+/g, ' ').slice(0, 3000);
+                txt.split(/\s{2,}/).forEach(chunk => { if (chunk.length > 60 && chunk.length < 420) push('', chunk); });
             }
             return out.slice(0, CONFIG.WEB_SEARCH_SNIPPETS);
         } catch (e) { return []; }
@@ -1375,7 +1383,7 @@
         models = models.filter(n => !model404.has(n));   // 🩹 v2.9.1: model yang pernah 404 di-skip sesi ini (gak dicoba terus)
         if (content.__skipModel && models.length > 1) { const f = models.filter(n => n !== content.__skipModel); if (f.length) models = f; }   // 🩹 v2.9.1: verify → pakai model BERBEDA
         if (!models.length) return { error: name + (hasImg ? ': gak ada model vision' : ': gagal tentukan model') };
-        let lastErr = 'unknown';
+        let lastErr = 'unknown'; let consec429 = 0;   // 🧯 v3.1.4: hitung 429 beruntun
         for (const model of models.slice(0, CONFIG.GEMINI_MAX_ATTEMPTS)) {
             state.aiCallCount++;
             try {
@@ -1398,10 +1406,15 @@
                     headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + apiKey },
                     body: JSON.stringify(body)
                 });
-                if (res.status === 429) { lastErr = `${model}: rate limit (429)`; log('⚠️', lastErr); continue; }
-                if (!res.ok) { if (res.status === 404) model404.add(model); lastErr = `${model}: HTTP ${res.status}${res.status === 404 ? ' (model ketua — lewati)' : ''}`; log('❌', lastErr); continue; }
+                if (res.status === 429) {   // 🧯 v3.1.4: pacing — hormati retry-after, cooldown, jangan kesedot semua model dalam 2 dtk
+                    const ra = parseInt((res.headers && res.headers.get && res.headers.get('retry-after')) || '0', 10) || 3;
+                    const wait = Math.min(ra + 1, 8); consec429++;
+                    if (consec429 >= 3) { lastErr = 'rate limit — cooldown (tunggu ±1 menit lalu run lagi)'; log('🧯 429 3x beruntun — berhenti, jangan buang kuota:', lastErr); break; }
+                    lastErr = `${model}: rate limit (429) — tunggu ${wait} dtk`; log('⏳', lastErr); await sleep(wait * 1000); continue;
+                }
+                if (!res.ok) { if (res.status === 404) model404.add(model); consec429 = 0; lastErr = `${model}: HTTP ${res.status}${res.status === 404 ? ' (model ketua — lewati)' : ''}`; log('❌', lastErr); continue; }
                 const json = await res.json();
-                const text = json?.choices?.[0]?.message?.content || '';
+                const text = json?.choices?.[0]?.message?.content || ''; consec429 = 0;
                 if (!text.trim()) { lastErr = `${model}: kosong`; log('⚠️', lastErr); continue; }
                 providerModelCaches[name] = [model];   // ✅ model terbukti jawab — pakai terus
                 const parsed = parseAIResponse(text); if (parsed.error) return parsed;
@@ -1866,7 +1879,7 @@
             const optWords = norm(o.text).split(' ').filter(w => w.length >= 2).slice(0, 12);
             const oq = (qWords.join(' ') + ' ' + optWords.join(' ')).trim().substring(0, 200);
             const r = await bridgeSearch(oq); searchCount++;
-            await sleep(400);
+            await sleep(500 + Math.floor(Math.random() * 400));   // 🌐 v3.1.4: pacing acak anti-throttle (pola mesin = diblok)
             const res = r && r.src && r.src !== 'none' ? parseSearchResults(r.html, r.src) : [];
             if (!res.length) { emptyCount++; continue; }
             const body = norm(res.join('\n'));
