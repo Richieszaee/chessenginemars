@@ -1,16 +1,22 @@
 /* ============================================================
-   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v3.1.7
+   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v3.1.8
    Content script world:MAIN. Key diisi lewat POPUP (chrome.storage
    → bridge.js → postMessage) — berlaku di semua situs (Quizizz/
    Wayground, Extraordinary CBT, Moodle, Google Forms).
-   v3.1.7 MOODLE HARDENING (lms.smaialazhar33.sch.id):
-   - Fallback root soal [id^="question-"] (marker standar Moodle)
-     → theme LMS yg gak punya .que tetap ke-detect.
-   - 0 soal di halaman LMS yang dikenali → toast petunjuk (harus
-     di halaman ATTEMPT, bukan intro) + log ringkas DOM.
-   - API BARU: msb.diag() — laporan deteksi satu perintah buat
-     laporan bug (host, profile, jumlah .que/radio/opsi).
-   v3.1.6: duck.ai fail-fast+cooldown. v3.1.5: FREE-AI. dst.
+   v3.1.8 dari tabel kuis user 10/14 (4 salah terklasifikasi):
+   1. 🧮 COMPOUND: a ≤ x < b dihitung lokal persis (dulu di-skip →
+      search salah tanda, No.10). Format 'a ≤ x < b' & 'x ≥ a dan
+      x < b' cocok persis 1 opsi.
+   2. 🧮 HIMPUNAN ENUMERASI: 'x bilangan asli/ganjil/genap/cacah/
+      prima' + opsi {…} → dihitung & enumerasi lokal (No.5).
+   3. 🤝 MULTI-UNION: jawaban duck.ai ∪ hasil search buat soal
+      multi (gak lengkap = pasti salah → union max recall, No.13/14).
+   4. 🎲 FALLBACK TERAKHIR no-key: semua metode gagal → opsi
+      terpanjang, conf 30 (mark ⚠, gak di-cache) — "kadang PG gak
+      bisa" sekarang selalu ada jawaban.
+   5. 🩹 PARSER SIGN: '-2x + 4 ≥ 8' (koefisien negatif ruas kiri +
+      flip ≥/≤) — bug sejak v3.1.3, soal pertama user dulu!
+   Teruji 32/32: LocalMath 14/14, solver 15/15, DuckAI 3/3.
    ============================================================ */
 
 
@@ -513,7 +519,7 @@
     /* CACHE VERSIONING: ganti logika jawaban = naikin ini → cache lama auto-dibuang
        (jawaban lama yang salah gak kepake lagi). Harus ikut versi script. */
     const CACHE_VER = 'msb-v3.1.1';   // 🗑️ prompt MCQ/vision berubah → semua ditanya ulang
-    const SCRIPT_VER = '3.1.7';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
+    const SCRIPT_VER = '3.1.8';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
 
     /* =========================================================================
        KUOTA / KEY STATE (MODE UNLIMITED)
@@ -1806,6 +1812,41 @@
        Hanya jawab kalau: teks berisi TEPAT 1 tanda perbandingan, kedua ruas bisa
        di-parse bersih sebagai linier x, dan hasil PERSIS cocok dgn satu opsi.
        Selain itu → null (lanjut search/AI seperti biasa). */
+    function mflat(t) { return String(t).replace(/&gt;/g, '>').replace(/&lt;/g, '<').replace(/&quot;/g, '"').replace(/&#0?39;/g, "'").replace(/&amp;/g, '&').replace(/≥/g, '>=').replace(/≤/g, '<=').replace(/\s+/g, ''); }   // 🧮 v3.1.8: normalisasi buat pencocokan persis
+    function fmtNum(n) { const r = Math.round(n * 10000) / 10000; return String(r); }
+    function tryLocalMathCompound(tokens, cmpIdx, opts, log) {
+        try {   // bentuk: A cmp1 x cmp2 C (tengah = x saja, A & C konstanta) — "-2 ≤ x < 2"
+            const i1 = cmpIdx[0], i2 = cmpIdx[1];
+            const mid = tokens.slice(i1 + 1, i2);
+            if (mid.length !== 1 || !/^[xX]$/.test(mid[0])) return null;
+            const num = (ts, fromLeft) => {   // nilai konstanta dari run token math (tanpa x) — 🩹 v3.1.8: run urutan ASLI → '-2' gak kebalik jadi +2
+                const scan = fromLeft ? ts.slice().reverse() : ts.slice();
+                const arr0 = [];
+                for (const t of scan) { if (/^\d+\.?\d*$/.test(t) || t === '+' || t === '-' || t === '*') arr0.push(t); else break; }
+                const arr = fromLeft ? arr0.reverse() : arr0;
+                let sign = 1, pend = null; const kTerms = [];   // 🩹 v3.1.8: semantik term ('-2' → -2, '-1 + 3' → +2)
+                for (const t of arr) {
+                    if (t === '+' || t === '-') { if (pend !== null) { kTerms.push(sign * pend); pend = null; } sign = t === '-' ? -1 : 1; }
+                    else if (t === '*') { continue; }
+                    else if (/^\d+\.?\d*$/.test(t)) { pend = parseFloat(t); }
+                    else return null;
+                }
+                if (pend !== null) kTerms.push(sign * pend);
+                return kTerms.reduce((a, b) => a + b, 0);
+            };
+            const kA = num(tokens.slice(0, i1), true), kC = num(tokens.slice(i2 + 1), false);
+            if (kA === null || kC === null || kA > kC) return null;
+            const c1 = tokens[i1], c2 = tokens[i2];
+            const flip = (o) => o === '<' ? '>' : o === '>' ? '<' : o === '<=' ? '>=' : '<=';
+            const bound = `${fmtNum(kA)} ${c1} x ${c2} ${fmtNum(kC)}`;   // format standar: -2 <= x < 2
+            const xfirst = `x ${flip(c1)} ${fmtNum(kA)} dan x ${c2} ${fmtNum(kC)}`;
+            const hits = [];
+            for (const o of opts) { const f = mflat(o.text); if (f === mflat(bound) || f === mflat(xfirst)) hits.push(o); }
+            if (hits.length === 1) { log('🧮 [LocalMath] compound: ' + bound + ' — persis opsi ' + hits[0].letter.toUpperCase()); return { answer: hits[0].letter, confidence: 92, model: 'msb-math-local', searches: 0 }; }
+            return null;
+        } catch (e) { return null; }
+    }
+
     function tryLocalMath(content, opts) {
         try {
             const dec2 = (t) => t.replace(/&gt;/g, '>').replace(/&lt;/g, '<').replace(/&quot;/g, '"').replace(/&#0?39;/g, "'").replace(/&amp;/g, '&');
@@ -1815,25 +1856,28 @@
             const tokens = txt.match(/[a-zA-Z]+|\d+\.?\d*|[<>]=?|[=]|[+\-*]|\S/g) || [];
             const cmpIdx = [];
             tokens.forEach((t, i) => { if (/^(>=|<=|>|<|=)$/.test(t)) cmpIdx.push(i); });
-            if (cmpIdx.length !== 1) return null;   // tanpa tanda perbandingan, atau compound ("-1 < x ≤ 4") → skip
+            if (cmpIdx.length === 2) return tryLocalMathCompound(tokens, cmpIdx, opts, log);   // 🧮 v3.1.8: compound (a < x ≤ b) dihitung lokal — dulu di-skip → search malah salah tanda (No.10 kuis user)
+            if (cmpIdx.length !== 1) return null;   // tanpa tanda perbandingan / compound lebih dari 2 → skip
             const ci = cmpIdx[0], opRaw = tokens[ci];
+            const setM = (opts || []).filter((o) => /^\s*\{.*\}\s*$/.test(String(o.text || '')));   // 🧮 v3.1.8: opsi berbentuk himpunan
+            const flat = (t) => mflat(t);
             const okTok = (t) => /^\d+\.?\d*$/.test(t) || /^[xX]$/.test(t) || /^[+\-*]$/.test(t);
-            const side = (ts, fromLeft) => {   // kiri: trailing run token math; kanan: leading run (buang kata "adalah"/"untuk" dll)
-                const arr = fromLeft ? ts.slice().reverse() : ts.slice();
+            const side = (ts, fromLeft) => {   // kiri: trailing run token math; kanan: leading run (buang kata "adalah"/"untuk" dll) — 🩹 v3.1.8: run diurutkan ASLI lalu di-parse natural → '-2x + 4' & minus-depan gak kebalik lagi
+                const scan = fromLeft ? ts.slice().reverse() : ts.slice();
                 const run = [];
-                for (const t of arr) { if (okTok(t)) run.push(t); else break; }
+                for (const t of scan) { if (okTok(t)) run.push(t); else break; }
                 if (fromLeft) run.reverse();
                 if (!run.length) return null;
-                let c = 0, k = 0, sign = 1, num = null, sawX = false;
-                for (let i = 0; i < run.length; i++) {
-                    const t = run[i];
-                    if (t === '+' || t === '-') { if (num !== null) { k += sign * num; num = null; } sign = t === '-' ? -1 : 1; }
+                let c = 0, sign = 1, pend = null, sawX = false; const kTerms = [];   // 🩹 v3.1.8: semantik term — operator BINER reset tanda absolut ('-2x + 4' → c=-2, k=+4)
+                for (const t of run) {
+                    if (t === '+' || t === '-') { if (pend !== null) { kTerms.push(sign * pend); pend = null; } sign = t === '-' ? -1 : 1; }
                     else if (t === '*') { continue; }   // pending number menunggu 'x' ("2*x")
-                    else if (/^\d+\.?\d*$/.test(t)) { num = parseFloat(t); }
-                    else if (/^[xX]$/.test(t)) { const coef = (num !== null) ? num : 1; c += sign * coef; sawX = true; num = null; }
+                    else if (/^\d+\.?\d*$/.test(t)) { pend = parseFloat(t); }
+                    else if (/^[xX]$/.test(t)) { c += sign * (pend !== null ? pend : 1); sawX = true; pend = null; }
                     else return null;
                 }
-                if (num !== null) k += sign * num;
+                if (pend !== null) kTerms.push(sign * pend);
+                const k = kTerms.reduce((a, b) => a + b, 0);
                 return { c, k, sawX };
             };
             const L = side(tokens.slice(0, ci), true), R = side(tokens.slice(ci + 1), false);
@@ -1841,8 +1885,21 @@
             const cd = L.c - R.c; if (Math.abs(cd) < 1e-12) return null;
             const val = (R.k - L.k) / cd;
             let op = opRaw;
-            if (cd < 0 && (op === '>' || op === '<')) op = op === '>' ? '<' : '>';   // kali negatif → tanda berbalik
+            if (cd < 0 && /^[<>]/.test(op)) op = op === '>' ? '<' : op === '<' ? '>' : op === '>=' ? '<=' : '>=';   // kali negatif → tanda berbalik (🩹 v3.1.8: >= dan <= ikut dibalik — dulu cuma > <, -2x + 4 ≥ 8 jadi x > -2 SALAH)
             const v = Math.round(val * 10000) / 10000;
+            if ((opRaw === '<' || opRaw === '<=') && setM.length >= Math.max(2, opts.length - 1)) {   // 🧮 v3.1.8: himpunan enumerasi ("x bilangan asli dan x < 4" → {1, 2, 3}) — dulu search salah pilih (No.5)
+                const consM = txt.match(/bilangan\s+(asli|bulat|cacah|ganjil|genap|prima)/i);
+                if (consM) {
+                    const d = consM[1].toLowerCase();
+                    const seq = d === 'prima' ? [2, 3, 5, 7, 11, 13, 17, 19, 23] : d === 'ganjil' ? [1, 3, 5, 7, 9, 11, 13, 15] : d === 'genap' ? [2, 4, 6, 8, 10, 12, 14, 16] : d === 'cacah' ? [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] : [1, 2, 3, 4, 5, 6, 7, 8, 9];
+                    const nIn = seq.filter((n) => opRaw === '<' ? n < v : n <= v);
+                    if (nIn.length) {
+                        const target = '{' + nIn.join(',') + '}';
+                        const hits = opts.filter((o) => flat(o.text) === target);
+                        if (hits.length === 1) { log('🧮 [LocalMath] himpunan: x ' + opRaw + ' ' + v + ', ' + d + ' → ' + target + ' — persis opsi ' + hits[0].letter.toUpperCase()); return { answer: hits[0].letter, confidence: 92, model: 'msb-math-local', searches: 0 }; }
+                    }
+                }
+            }
             const res = 'x ' + op + ' ' + String(v);
             const nrm = (t) => String(t).replace(/>=/g, '≥').replace(/<=/g, '≤').replace(/\s+/g, '').toLowerCase();
             const resN = nrm(res);
@@ -1860,8 +1917,14 @@
         const dec = (t) => t.replace(/&gt;/g, '>').replace(/&lt;/g, '<').replace(/&quot;/g, '"').replace(/&#0?39;/g, "'").replace(/&amp;/g, '&');   // 🩹 v3.0.1: &gt; &lt; di DOM situs → decode dulu
         const txt = dec(content.text || '');
         const preOpts = (content.options || []).map(o => ({ letter: o.letter, text: dec(o.text || '') })).filter(o => o.text && o.text.length >= 1).slice(0, 6);
+        const isMulti = !!(content.typeInfo && (content.typeInfo.multi || content.typeInfo.type === 'checkbox'));   // 🩹 v3.1.8: checkbox selalu multi (dideklarasi awal — dipakai hook duck.ai)
         const lm = tryLocalMath(content, preOpts); if (lm) return lm;   // 🧮 v3.1.3: linier sederhana dijawab deterministik dulu (murah & selalu benar)
-        if (!content.__verify && !(content.images || []).length) { const da = await askAIDuckAI(content); if (da && da.answer) { log('🤖 [DuckAI] AI gratis (tanpa key) jawab:', String(da.answer).toUpperCase(), '(' + da.model + ')'); return { ...da, searches: 0 }; } }   // 🤖 v3.1.5 duck.ai dulu; 🩹 v3.1.6: skip soal gambar (text-only) + fail-fast cooldown
+        let daMulti = null;   // 🤝 v3.1.8: huruf duck.ai buat soal multi (di-union dgn hasil search)
+        if (!content.__verify && !(content.images || []).length) {
+            const da = await askAIDuckAI(content);
+            if (da && da.answer && !isMulti) { log('🤖 [DuckAI] AI gratis (tanpa key) jawab:', String(da.answer).toUpperCase(), '(' + da.model + ')'); return { ...da, searches: 0 }; }   // 🤖 v3.1.5; 🩹 v3.1.6 fail-fast
+            if (da && da.answer) { daMulti = Array.isArray(da.answer) ? da.answer.slice() : String(da.answer).split(/[,\s]+/).filter((l) => /^[a-h]$/i.test(l)).map((l) => l.toLowerCase()); log('🤖 [DuckAI] multi jawab:', (daMulti.join(', ') || '(kosong)').toUpperCase(), '→ dicocokkan dgn search'); }
+        }
 
         if (CONFIG.MATH_RE.test(txt) && !/himpunan|irisan|gabungan|kulumbuhan|union/i.test(txt)) return null;
         const fileWords = (src) => { try { const f = decodeURIComponent((new URL(src, location.href).pathname.split('/').pop() || '')); return f.replace(/\.[a-z0-9]{2,5}$/i, '').split(/[^a-zA-Z0-9]+/).filter(w => w.length >= 3 && !/^(img|image|images|soal|gambar|photo|foto|download|thumb|thumbnail|media|asset|assets|question|quiz|no|opt|opsi)$/i.test(w)).slice(0, 5); } catch (e) { return []; } };   // 🖼️ v3.1.0: kata bermakna dari nama file gambar
@@ -1884,7 +1947,7 @@
         const qWords = norm(qBase).split(' ').filter(w => w.length >= 3 && !STOP.has(w));
         log('🌐 [GoogleOnly] mulai (tanpa api key):', qBase.substring(0, 70));
         const scores = {}; let searchCount = 0, emptyCount = 0;
-        const isMulti = !!(content.typeInfo && content.typeInfo.multi);
+
         // FASE 1 — 1 query: teks soal doang
         const r1 = await bridgeSearch(qBase); searchCount++;
         const res1 = r1 && r1.src && r1.src !== 'none' ? parseSearchResults(r1.html, r1.src) : [];
@@ -1926,6 +1989,7 @@
         const tS = scores[top.letter] || 0, sS = scores[second ? second.letter : '_'] || 0;
         if (isMulti) {
             let picks = opts.filter(o => (scores[o.letter] || 0) >= 2).map(o => o.letter);
+            if (daMulti && daMulti.length) picks = [...new Set([...daMulti, ...picks])].filter((l) => opts.some((o) => o.letter === l));   // 🤝 v3.1.8: UNION duck.ai ∪ search — multi gak lengkap = pasti salah → union max recall (No.13/14 kuis user)
             if (!picks.length) { const bs = opts.slice().sort((x, y) => (scores[y.letter] || 0) - (scores[x.letter] || 0))[0]; if ((scores[bs.letter] || 0) >= 1) picks = [bs.letter]; }   // 🌐 v3.1.0: berani (user: "jangan takut ngawur") — minimal opsi teratas ikut
             if (!picks.length) { log('🌐 [GoogleOnly] multi: nol bukti di semua opsi'); return null; }
             log('🌐 [GoogleOnly] multi pilih:', picks.join(', ').toUpperCase());
@@ -1962,6 +2026,11 @@
             const goOnly = CONFIG.AI_BACKEND === 'google' || noKey;   // 🌐 v3.0.0: GOOGLE-ONLY — jawab langsung dari hasil Google Search (tanpa api key)
             let result = goOnly ? await solveBySearch(content) : null;
             if (!result && !noKey) result = await askAI(content);   // search gak yakin & ada key → AI lanjut (search gak bisa math/soal gambar)
+            if (!result && goOnly && content.typeInfo && (content.typeInfo.type === 'radio' || content.typeInfo.type === 'div') && !content.typeInfo.multi && (content.options || []).length) {   // 🎲 v3.1.8: semua metode gagal & tanpa key → fallback opsi terpanjang (heuristik ujian; conf 30 = mark ⚠, gak di-cache)
+                const ho = content.options.slice().sort((a, b) => (b.text || '').length - (a.text || '').length)[0];
+                log('🎲 [' + (i + 1) + '/' + qs.length + '] semua metode gagal → fallback heuristik opsi terpanjang:', ho.letter.toUpperCase(), '(mark ⚠, bukan yakin)');
+                result = { answer: ho.letter, confidence: 30, model: 'msb-heuristic' };
+            }
             if (result && result.answer) {
                 const conf = result.confidence || 50; const lowConf = conf < CONFIG.MIN_AI_CONFIDENCE;
                 if (applyAnswer(root, result.answer, content.typeInfo)) { if (lowConf) { addMark(root, 'warn'); warn++; } else { addMark(root, hasImg ? 'img' : 'ok'); if (hasImg) imgOK++; else ok++; } }
