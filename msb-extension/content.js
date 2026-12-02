@@ -1,21 +1,24 @@
 /* ============================================================
-   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v3.2.6
+   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v3.2.7
    Content script world:MAIN. Key diisi lewat POPUP (chrome.storage
    → bridge.js → postMessage) — berlaku di semua situs (Quizizz/
    Wayground, Extraordinary CBT, Moodle, Google Forms).
-   v3.2.6 CACHE DETOX (dari user: "kok jawabannya tetep salah?"):
-   1. 🗑️ CACHE_VER 'msb-v3.1.1' → 'msb-v3.2.6' — jawaban yang
-      di-cache era mesin lama (duck.ai mati / search ngawur, tapi
-      conf tinggi) dulu DIPUTER ULANG TERUS tiap run walau mesin
-      udah diperbaiki → sekarang dibuang semua, ditanya ulang.
-   2. 🗑️ HANYA jawaban AI/ensemble yang di-cache mulai sekarang
-      (gemini/groq/pollinations/duckai/dll) — jawaban search-only
-      & heuristik ⚠ GAK di-cache lagi (biar salahnya gak nempel).
-   3. 🩺 Diag kini NAMPILIN RIWAYAT run terakhir: per soal —
-      jawaban apa, dari siapa (duckai/pollinations/search/cache/
-      heuristik), confidence berapa → salahnya keidentifikasi
-      tanpa console. Paste hasil Diag ke dev = ketahuan semuanya.
-   Test 61/61 PASS. Fitur v3.1.1–v3.2.5 tetap utuh.
+   v3.2.7 NO-DEAD-END (dari user: cache direset, jawaban tetep
+   salah, "di choose AI nya gak bisa"):
+   1. 🆘 CLOZE FALLBACK: choose/jodohkan tanpa AI (duck.ai diblok
+      jaringan sekolah + Pollinations gagal) → SEMUA dropdown tetap
+      diisi dgn pilihan terpanjang per blank, mark ⚠ conf 25 (dulu
+      ✗ kosong sama sekali = "AI gak bisa choose").
+   2. 🆘 Fallback MC ⚠ diperluas: SEMUA single MC (dulu cuma
+      keyless/soal gambar) — dengan key yang semua AI-nya gagal
+      sekarang tetap ada jawaban ⚠, bukan ✗.
+   3. Audit: askAIDuckAI terbukti sudah pakai buildPrompt cloze +
+      parse per-blank (bukan bug); katalog Groq auto-heal via
+      /models live (404 → blacklist per-model).
+   ⚠ Fallback = tebakan terbaik, BUKAN jawaban benar: kalau mau
+   benar, AI harus tembus — cek log MULAI (duck/groq/pollinations
+   ADA atau diblok) + paste 🩺 Diag (riwayat jawaban per soal).
+   Test 61/61 PASS. Fitur v3.1.1–v3.2.6 tetap utuh.
    ============================================================ */
 
 
@@ -518,7 +521,7 @@
     /* CACHE VERSIONING: ganti logika jawaban = naikin ini → cache lama auto-dibuang
        (jawaban lama yang salah gak kepake lagi). Harus ikut versi script. */
     const CACHE_VER = 'msb-v3.2.6';   // 🗑️ v3.2.6: mesin keyless GANTI TOTAL (roster duck.ai 2026 + Pollinations) → jawaban era lama (disimpan dgn conf tinggi tapi SALAH) dibuang semua — dulu 'jawabannya tetep salah' karena jawaban salah lama terus diputar ulang dari cache
-    const SCRIPT_VER = '3.2.6';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
+    const SCRIPT_VER = '3.2.7';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
 
     /* =========================================================================
        KUOTA / KEY STATE (MODE UNLIMITED)
@@ -2121,11 +2124,16 @@ return dataUrl;
             let result = goOnly ? await solveBySearch(content) : null;
             if (!result && !noKey) result = await askAI(content);   // search gak yakin & ada key → AI lanjut (search gak bisa math/soal gambar)
             if (Date.now() - t0Q > 12000) log('🐢 [' + (i + 1) + '/' + qs.length + '] LAMA ' + ((Date.now() - t0Q) / 1000).toFixed(1) + ' dtk — kirim log ini ke dev');   // ⏱ v3.2.4: keluhan 'lama' jadi TERUKUR
-            if (!result && (goOnly || content.images.length > 0) && content.typeInfo && (content.typeInfo.type === 'radio' || content.typeInfo.type === 'div') && !content.typeInfo.multi && (content.options || []).length) {   // 🎲 v3.1.8 + 🖼️ v3.2.4: fallback ⚠ juga utk soal gambar ber-key (Groq gak punya vision → dulu ✗ setelah chain lama)
+            if (!result && content.typeInfo && (content.typeInfo.type === 'radio' || content.typeInfo.type === 'div') && !content.typeInfo.multi && (content.options || []).length) {   // 🎲 v3.1.8 + 🆘 v3.2.7: fallback ⚠ utk SEMUA single MC (dulu keyless/gambar doang — dengan key semua AI gagal = ✗ terus tanpa jawaban)
                 const ho = content.options.slice().sort((a, b) => (b.text || '').length - (a.text || '').length)[0];
                 log('🎲 [' + (i + 1) + '/' + qs.length + '] semua metode gagal → fallback heuristik opsi terpanjang:', ho.letter.toUpperCase(), '(mark ⚠, bukan yakin)');
                 result = { answer: ho.letter, confidence: 30, model: 'msb-heuristic' };
                 if (content.images.length && !noKey) log('🖼️ soal gambar: Groq/Cerebras 2026 gak punya vision → isi GEMINI key gratis (aistudio.google.com) utk soal gambar');   // 🖼️ v3.2.4
+            }
+            if (!result && content.typeInfo && (content.typeInfo.type === 'cloze' || content.typeInfo.type === 'matching') && (content.typeInfo.dropdowns || []).length) {   // 🆘 v3.2.7: choose/jodohkan tanpa AI (duck diblok sekolah + pollinations gagal) → SEMUA dropdown tetap diisi dgn pilihan terpanjang ⚠ — dulu ✗ kosong sama sekali = 'di choose AI nya gak bisa'
+                const clozeAns = content.typeInfo.dropdowns.map((d) => d.idx + ': ' + ((d.options.slice().sort((a, b) => (b.text || '').length - (a.text || '').length)[0] || {}).text || '')).join('\n');
+                log('🎲 [' + (i + 1) + '/' + qs.length + '] AI gak tersedia → fallback cloze: pilihan terpanjang per dropdown (mark ⚠, bukan yakin)');
+                result = { answer: clozeAns, confidence: 25, model: 'msb-heuristic' };
             }
             if (result && result.answer) {
                 const conf = result.confidence || 50; const lowConf = conf < CONFIG.MIN_AI_CONFIDENCE;
