@@ -1,11 +1,12 @@
 /* ============================================================
-   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v2.8.4
+   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v2.8.5
    Content script world:MAIN. Key diisi lewat POPUP (chrome.storage
    → bridge.js → postMessage) — berlaku di semua situs.
-   v2.8.4 MULTI-RECOVERY: instruksi "Pilih lebih dari satu jawaban."
-   di luar .qtext ditambahkan balik ke teks soal (hint hilang → soal
-   multi dianggap single → cuma 1 opsi nyantol). Soal multi WAJIB
-   verifikasi silang. MATH_RE + pertidaksamaan (tanda flip).
+   v2.8.5 MODEL EXPANSION: Groq 7 model — Scout/Maverick (vision)
+   + llama-3.3-70b-versatile (teks terpintar, fallback 429) +
+   deepseek-r1-distill (reasoning/math) + kimi-k2 (1T MoE) +
+   compound-mini + qwen3-32b (id lama qwen3.8-27b 404 → fix).
+   Llama-3.3: deterministic + self-check, tanpa reasoning_effort.
    ============================================================ */
 
 
@@ -465,7 +466,7 @@
 
         /* ---- Backend gratis pengganti Pollinations (semua OpenAI-compatible, key GRATIS) ---- */
         GROQ_API_KEY: '',              // ⭐ UTAMA: GRATIS https://console.groq.com/keys — gpt-oss-120b: 1.000 req/hari, 30/menit, tanpa kartu
-        GROQ_MODELS: ['meta-llama/llama-4-scout-17b-16e-instruct', 'meta-llama/llama-4-maverick-17b-128e-instruct', 'groq/compound-mini', 'qwen/qwen3.8-27b'],   // 🚫 gpt-oss (v2.6.5: user minta TANPA gpt-oss) — Llama 4 Scout/Maverick: pinter + bisa vision
+        GROQ_MODELS: ['meta-llama/llama-4-scout-17b-16e-instruct', 'meta-llama/llama-4-maverick-17b-128e-instruct', 'llama-3.3-70b-versatile', 'deepseek-r1-distill-llama-70b', 'kimi-k2-instruct', 'groq/compound-mini', 'qwen/qwen3-32b'],   /* 🆕 v2.8.5 +3 model: llama-3.3-70b-versatile (teks TERPINTAR Groq — fallback saat Scout/Maverick 429), deepseek-r1-distill-llama-70b (reasoning/math terkuat), kimi-k2-instruct (1T MoE 262K ctx); id qwen3.8-27b → qwen3-32b (id lama 404). 🚫 gpt-oss (v2.6.5). Scout/Maverick tetap duluan: satu2nya vision. Model text-only otomatis dilewati kalau soal ada gambar. */
         GROQ_VISION_MODELS: ['meta-llama/llama-4-scout-17b-16e-instruct', 'meta-llama/llama-4-maverick-17b-128e-instruct'],   // 👁️ model VISION Groq (bisa baca gambar, multimodal)
         CEREBRAS_API_KEY: '',          // GRATIS di https://cloud.cerebras.ai — 1 juta token/hari, 30 req/menit
         CEREBRAS_MODELS: ['llama-3.3-70b', 'gpt-oss-120b', 'llama3.1-8b'],
@@ -503,8 +504,8 @@
 
     /* CACHE VERSIONING: ganti logika jawaban = naikin ini → cache lama auto-dibuang
        (jawaban lama yang salah gak kepake lagi). Harus ikut versi script. */
-    const CACHE_VER = 'msb-v2.8.4';   // 🗑️ prompt MCQ/vision berubah → semua ditanya ulang
-    const SCRIPT_VER = '2.8.4';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
+    const CACHE_VER = 'msb-v2.8.5';   // 🗑️ prompt MCQ/vision berubah → semua ditanya ulang
+    const SCRIPT_VER = '2.8.5';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
 
     /* =========================================================================
        KUOTA / KEY STATE (MODE UNLIMITED)
@@ -1308,7 +1309,7 @@
                     body.reasoning_effort = 'high';                                  // nalar bertahap sebelum jawab — akurasi > kecepatan
                     body.temperature = 0.05;                                         // makin deterministik
                     body.messages[0].content = body.messages[0].content + '\n\nBefore responding, silently VERIFY your answer against the question once more: does it directly answer what is asked? Then output in the required format.';
-                } else if (!hasImg && /gpt-oss/.test(model)) body.reasoning_effort = 'medium';   // (gpt-oss udah difilter, ini sisa pengaman)
+                } else if (/llama-3\.3-70b/i.test(model)) { body.temperature = 0.05; body.messages[0].content = body.messages[0].content + '\n\nBefore responding, silently VERIFY your answer against the question once more: does it directly answer what is asked? Then output in the required format.'; } else if (!hasImg && /gpt-oss/.test(model)) body.reasoning_effort = 'medium';   // 🆕 v2.8.5: llama-3.3 kayak llama-4 (deterministik + self-check) TANPA reasoning_effort (gak disupport → 400)   // (gpt-oss udah difilter, ini sisa pengaman)
                 const res = await smartFetch(endpoint, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + apiKey },
