@@ -49,6 +49,8 @@ if (backendSel) {
         chrome.storage.local.set({ ai_backend: backendSel.value }, () => {
             show(backendSel.value === 'google'
                 ? '🌐 GOOGLE ONLY aktif — jawab dari hasil Google Search, tanpa api key (halaman lama: refresh sekali)'
+                : backendSel.value === 'gemini'
+                ? '🧠 GEMINI UTAMA aktif — tombol abu-abu kirim semua soal ke Gemini, baca gambar juga (halaman lama: refresh sekali)'
                 : '🤖 AI + Google Search aktif (halaman lama: refresh sekali)');
         });
     });

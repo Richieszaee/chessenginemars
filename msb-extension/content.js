@@ -1,24 +1,22 @@
 /* ============================================================
-   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v3.2.7
+   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v3.2.8
    Content script world:MAIN. Key diisi lewat POPUP (chrome.storage
    → bridge.js → postMessage) — berlaku di semua situs (Quizizz/
    Wayground, Extraordinary CBT, Moodle, Google Forms).
-   v3.2.7 NO-DEAD-END (dari user: cache direset, jawaban tetep
-   salah, "di choose AI nya gak bisa"):
-   1. 🆘 CLOZE FALLBACK: choose/jodohkan tanpa AI (duck.ai diblok
-      jaringan sekolah + Pollinations gagal) → SEMUA dropdown tetap
-      diisi dgn pilihan terpanjang per blank, mark ⚠ conf 25 (dulu
-      ✗ kosong sama sekali = "AI gak bisa choose").
-   2. 🆘 Fallback MC ⚠ diperluas: SEMUA single MC (dulu cuma
-      keyless/soal gambar) — dengan key yang semua AI-nya gagal
-      sekarang tetap ada jawaban ⚠, bukan ✗.
-   3. Audit: askAIDuckAI terbukti sudah pakai buildPrompt cloze +
-      parse per-blank (bukan bug); katalog Groq auto-heal via
-      /models live (404 → blacklist per-model).
-   ⚠ Fallback = tebakan terbaik, BUKAN jawaban benar: kalau mau
-   benar, AI harus tembus — cek log MULAI (duck/groq/pollinations
-   ADA atau diblok) + paste 🩺 Diag (riwayat jawaban per soal).
-   Test 61/61 PASS. Fitur v3.1.1–v3.2.6 tetap utuh.
+   v3.2.8 GEMINI-FIRST (permintaan user: "tombol abu-abu ditekan →
+   otomatis send ke Gemini, kalo bener cukup jawabannya gak perlu
+   dijelasin"):
+   1. 🧠 Pasang key Gemini di popup → tombol abu-abu ▶ OTOMATIS
+      kirim SEMUA soal ke Gemini dulu (paling pintar + SATU2NYA
+      yang bisa BACA GAMBAR), Groq jadi cadangan — gak perlu
+      utak-atik setting.
+   2. 🧠 Popup: opsi "🧠 GEMINI UTAMA" di sumber jawaban.
+   3. 💬 Prompt: "JAWABAN: polos — kalau benar cukup jawabannya,
+      gak perlu dijelaskan" + ANALISIS dibatasi 1 kalimat ≤12 kata
+      (tetap mikir dulu biar akurat, tapi jawaban yang diterapkan
+      di halaman tetap polos huruf/pilihan).
+   Test 61/61 PASS. Fitur v3.1.1–v3.2.7 tetap utuh.
+   Key gratis Gemini: aistudio.google.com (20-50/hari, vision).
    ============================================================ */
 
 
@@ -521,7 +519,7 @@
     /* CACHE VERSIONING: ganti logika jawaban = naikin ini → cache lama auto-dibuang
        (jawaban lama yang salah gak kepake lagi). Harus ikut versi script. */
     const CACHE_VER = 'msb-v3.2.6';   // 🗑️ v3.2.6: mesin keyless GANTI TOTAL (roster duck.ai 2026 + Pollinations) → jawaban era lama (disimpan dgn conf tinggi tapi SALAH) dibuang semua — dulu 'jawabannya tetep salah' karena jawaban salah lama terus diputar ulang dari cache
-    const SCRIPT_VER = '3.2.7';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
+    const SCRIPT_VER = '3.2.8';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
 
     /* =========================================================================
        KUOTA / KEY STATE (MODE UNLIMITED)
@@ -1171,7 +1169,7 @@ return dataUrl;
 - GRAPHS: identify the axes, their scale/units, and the plotted values. MAPS: read place labels, symbols, and the legend. TABLES: read row AND column headers before matching cells. DIAGRAMS/GEOMETRY: note side lengths, angles, and markings.
 - If an image is attached, base your answer on what is VISIBLE in the image, combined with the question text.
 - OPTIONS MAY BE IMAGES: option images are attached labeled "GAMBAR OPSI A", "GAMBAR OPSI B", ... IN ORDER. Compare them visually and answer with the LETTER of the correct one.`;
-        const strictTail = `\n\n=== OUTPUT FORMAT (STRICT) ===\nLine 1: "ANALISIS:" + 1-2 kalimat SINGKAT alasan memilih (kenapa opsi ini yang benar & opsi terdekat gugur)\nLine berikutnya: "JAWABAN:" + HANYA jawaban (huruf opsi — atau teks pilihan PERSIS utk dropdown) — tanpa teks lain di baris itu\nBaris terakhir: "CONFIDENCE: <0-100>"\nRules: NO sapaan, NO markdown (**, *, backticks). Contoh PERSIS:\nANALISIS: Ibu kota Jawa Barat faktualnya Bandung; Semarang itu ibu kota Jawa Tengah.\nJAWABAN: a\nCONFIDENCE: 95\n`;
+        const strictTail = `\n\n=== OUTPUT FORMAT (STRICT) ===\nLine 1: "ANALISIS:" + MAKSIMAL 1 kalimat PENDek (≤12 kata) alasan memilih — jangan panjang\nLine berikutnya: "JAWABAN:" + HANYA jawaban (huruf opsi — atau teks pilihan PERSIS utk dropdown) — TANPA penjelasan, TANPA teks lain di baris itu (kalau benar, cukup jawabannya — user gak butuh dijelaskan)\nBaris terakhir: "CONFIDENCE: <0-100>"\nRules: NO sapaan, NO markdown (**, *, backticks). Contoh PERSIS:\nANALISIS: Ibu kota Jawa Barat faktualnya Bandung; Semarang itu ibu kota Jawa Tengah.\nJAWABAN: a\nCONFIDENCE: 95\n`;
         if (t.type === 'radio' || t.type === 'div') {
             p += `\n=== TYPE: SINGLE CHOICE — pick exactly ONE ===\nOPTIONS:\n`;
             t.options.forEach(o => p += `${o.letter}. ${o.text || (o.imageSrc ? "[GAMBAR - lihat gambar terlampir]" : "")}\n`);
@@ -2333,10 +2331,14 @@ return dataUrl;
             if (typeof d.groq === 'string' && d.groq && d.groq !== CONFIG.GROQ_API_KEY) { CONFIG.GROQ_API_KEY = d.groq; providerModelCaches['Groq'] = null; log('🔑 Groq key diterima dari popup'); }
             if (Array.isArray(d.gemini)) {
                 const incoming = d.gemini.filter(Boolean);
-                if (incoming.length && JSON.stringify(incoming) !== JSON.stringify(geminiKeys())) { CONFIG.GEMINI_API_KEYS = incoming; keyState = freshKeyState(); saveKeyState(); geminiModelCache = null; log('🔑', incoming.length, 'Gemini key diterima dari popup'); }
+                if (incoming.length && JSON.stringify(incoming) !== JSON.stringify(geminiKeys())) {
+                    CONFIG.GEMINI_API_KEYS = incoming; keyState = freshKeyState(); saveKeyState(); geminiModelCache = null; log('🔑', incoming.length, 'Gemini key diterima dari popup');
+                    let savedB = null; try { savedB = localStorage.getItem('msb_backend'); } catch (e) {}
+                    if (!savedB && CONFIG.AI_BACKEND === 'groq') { CONFIG.AI_BACKEND = 'gemini'; try { localStorage.setItem('msb_backend', 'gemini'); } catch (e) {} log('🧠 GEMINI UTAMA AKTIF: tombol abu-abu ▶ sekarang kirim SEMUA soal ke Gemini dulu (pintar + baca gambar; Groq cadangan)'); toast('🧠 Gemini utama — tombol ▶ kirim ke Gemini', 2600); }   // 🧠 v3.2.8: permintaan user — tombol abu-abu otomatis send ke Gemini
+                }
             }
             if (d.mode && ['quality', 'gemma', 'fast', 'groq'].includes(d.mode) && d.mode !== CONFIG.AI_MODE) { CONFIG.AI_MODE = d.mode; geminiModelCache = null; log('🎛️ Mode AI diterima dari popup:', d.mode); }
-            if (d.backend && ['google', 'auto'].includes(d.backend) && d.backend !== CONFIG.AI_BACKEND) { CONFIG.AI_BACKEND = d.backend; log('🌐 Sumber jawaban diterima dari popup:', d.backend === 'google' ? 'GOOGLE ONLY' : 'AI'); }
+            if (d.backend && ['google', 'auto', 'gemini'].includes(d.backend) && d.backend !== CONFIG.AI_BACKEND) { CONFIG.AI_BACKEND = d.backend; log('🌐 Sumber jawaban diterima dari popup:', d.backend === 'google' ? 'GOOGLE ONLY' : d.backend === 'gemini' ? '🧠 GEMINI UTAMA (▶ kirim semua soal ke Gemini)' : 'AI'); }
         } catch (err) {}
     });
 
