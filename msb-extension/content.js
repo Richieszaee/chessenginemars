@@ -1,23 +1,20 @@
 /* ============================================================
-   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v3.2.9
+   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v3.2.10
    Content script world:MAIN. Key diisi lewat POPUP (chrome.storage
    → bridge.js → postMessage) — berlaku di semua situs (Quizizz/
    Wayground, Extraordinary CBT, Moodle, Google Forms).
-   v3.2.9 FREE-POOL (riset Nov 2026, permintaan: "AI gratis no key
-   paling bagus — cari"):
-   1. 🟣 LLM7 (api.llm7.io) = AI GRATIS #2 BARU: TANPA signup,
-      anonymous key literal "unused", ±30 req/menit (paling longgar
-      di antara gateway keyless — cek antseed.com/blog/llm-api-
-      without-account), OpenAI-compatible, model di-fetch live.
-   2. 🟢 Pollinations dijaga sesuai aturan BARU 26 Nov 2026: lane
-      anonymous tinggal 1 model (default GPT-6 Luna), 1 req/45 dtk,
-      100/hari per IP → 402 = kuota harian habis → mati s/d reset
-      (bukan nyoba model lain).
-   3. Rantai keyless sekarang: duck.ai (roster 2026) → LLM7 →
-      Pollinations → search + ensemble. Paling mendekati "unlimited"
-      yang legal tanpa key (ratusan jawaban/hari; "unlimited sejati"
-      tidak ada yang keyless).
-   Test 62/62 PASS. Fitur v3.1.1–v3.2.8 (incl. GEMINI-FIRST) utuh.
+   v3.2.10 POLLINATIONS LOW-TRUST (dari user: "pollinations cepet
+   tapi ngasal"): lane anonymous gratisnya cuma 1 model KECIL
+   (gpt-oss-20b — keluarga yang sama yg di-BAN dari Groq sejak
+   v2.6.5 karena hal yg sama) → cepet memang, ngasal juga iya.
+   Model gak bisa ditukar (cuma itu yg gratis) → dijinakkan:
+   1. 🟢 Jawaban Pollinations = LOW-TRUST: confidence di-cap 55.
+   2. 🟢 Ensemble: search dgn bukti secuil (skor >=2 & unggul)
+      LANGSUNG menang atas jawaban low-trust (dulu butuh skor >=6
+      2x lipat) → makin banyak keputusan dari bukti search.
+   3. Duck.ai (GPT-6 Luna dkk) & LLM7 tetap FULL-TRUST.
+   Test 63/63 PASS (T23 baru: low-trust kalah dgn bukti secuil).
+   Fitur v3.1.1–v3.2.9 (incl. GEMINI-FIRST, FREE-POOL) utuh.
    ============================================================ */
 
 
@@ -520,7 +517,7 @@
     /* CACHE VERSIONING: ganti logika jawaban = naikin ini → cache lama auto-dibuang
        (jawaban lama yang salah gak kepake lagi). Harus ikut versi script. */
     const CACHE_VER = 'msb-v3.2.6';   // 🗑️ v3.2.6: mesin keyless GANTI TOTAL (roster duck.ai 2026 + Pollinations) → jawaban era lama (disimpan dgn conf tinggi tapi SALAH) dibuang semua — dulu 'jawabannya tetep salah' karena jawaban salah lama terus diputar ulang dari cache
-    const SCRIPT_VER = '3.2.9';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
+    const SCRIPT_VER = '3.2.10';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
 
     /* =========================================================================
        KUOTA / KEY STATE (MODE UNLIMITED)
@@ -1552,7 +1549,8 @@ return dataUrl;
                 const text = json?.choices?.[0]?.message?.content || '';
                 if (!text.trim()) { lastErr = `${model}: kosong`; log('⚠️ Pollinations', lastErr); continue; }
                 const parsed = parseAIResponse(text, content && content.typeInfo); if (parsed.error) return parsed;
-                return { ...parsed, model: 'pollinations:' + model };
+                log('🟢 [Pollinations] model lane anonymous = KECIL (rawan ngasal — keluhan user) → conf di-cap 55 + low-trust: search dgn bukti secuil apapun bakal menang atasnya');
+                return { ...parsed, model: 'pollinations:' + model, confidence: Math.min(parsed.confidence || 50, 55), trust: 'low' };   // 🟢 v3.2.10 LOW-TRUST
             } catch (e) { lastErr = `${model}: ${String(e).slice(0, 80)}`; log('⚠️ Pollinations', lastErr); }
         }
         if (p402 >= CONFIG.POLLI_MODELS.length) { keyState.dead['Pollinations'] = true; saveKeyState(); log('🚫 [Pollinations] SEMUA model premium → dimatikan buat hari ini'); }   // 🟢 v3.2.5: blacklist hanya kalau SEMUA 402
@@ -2042,7 +2040,7 @@ return dataUrl;
             if (da && da.answer && !isMulti) { daSingle = { ...da, searches: 0 }; log('🤖 [DuckAI] AI gratis (tanpa key) jawab:', String(da.answer).toUpperCase(), '(' + da.model + ') → dicek silang dgn search'); }   // 🤖 v3.1.5; 🤝 v3.2.1 ensemble
             if (da && da.answer) { daMulti = Array.isArray(da.answer) ? da.answer.slice() : String(da.answer).split(/[,\s]+/).filter((l) => /^[a-h]$/i.test(l)).map((l) => l.toLowerCase()); log('🤖 [DuckAI] multi jawab:', (daMulti.join(', ') || '(kosong)').toUpperCase(), '→ dicocokkan dgn search'); }
             if (!daSingle && !daMulti) { const l7 = await askAILLM7(content); if (l7 && l7.answer) { log('🟣 [LLM7] AI gratis #2 jawab:', String(l7.answer).toUpperCase().substring(0, 30), '(' + l7.model + ')'); if (!isMulti) daSingle = { ...l7, searches: 0 }; else daMulti = String(l7.answer).split(/[,\s]+/).filter((l) => /^[a-h]$/i.test(l)).map((l) => l.toLowerCase()); } }   // 🟣 v3.2.9: duck gagal/cooldown → LLM7 (30 RPM, no key) nyambung
-            if (!daSingle && !daMulti) { const po = await askAIPollinations(content); if (po && po.answer) { log('🟢 [Pollinations] AI gratis #3 jawab:', String(po.answer).toUpperCase().substring(0, 30), '(' + po.model + ')'); if (!isMulti) daSingle = { ...po, searches: 0 }; else daMulti = String(po.answer).split(/[,\s]+/).filter((l) => /^[a-h]$/i.test(l)).map((l) => l.toLowerCase()); } }   // 🟢 v3.2.9: LLM7 juga gagal → Pollinations (100/hari per IP)
+            if (!daSingle && !daMulti) { const po = await askAIPollinations(content); if (po && po.answer) { log('🟢 [Pollinations] AI gratis #3 (model kecil, LOW-TRUST) jawab:', String(po.answer).toUpperCase().substring(0, 30), '(' + po.model + ')'); if (!isMulti) daSingle = { ...po, searches: 0 }; else daMulti = String(po.answer).split(/[,\s]+/).filter((l) => /^[a-h]$/i.test(l)).map((l) => l.toLowerCase()); } }   // 🟢 v3.2.9: LLM7 juga gagal → Pollinations (100/hari per IP)
         }
 
         if (isCloze) { if (daSingle) { log('🧩 [Cloze] jawaban AI utk semua dropdown (search per-blank gak akurat):'); return daSingle; } return null; }   // 🧩 v3.2.2: cloze/matching = AI-only
@@ -2128,7 +2126,7 @@ return dataUrl;
             const sL = String(rSearch.answer).toLowerCase().trim();
             if (sL === dL) { log('🤝 [Ensemble] DuckAI & search SEPAKAT →', dL.toUpperCase(), '(confidence 88)'); return { ...daSingle, confidence: 88, searches: searchCount }; }
             const sScore = scores[sL] || 0, dScore = scores[dL] || 0;
-            const strong = rSearch.model === 'google-only-f1' || (sScore >= 6 && sScore >= 2 * Math.max(dScore, 1));
+            const strong = rSearch.model === 'google-only-f1' || (sScore >= 6 && sScore >= 2 * Math.max(dScore, 1)) || (daSingle.trust === 'low' && sScore >= 2 && sScore > dScore);   // 🟢 v3.2.10: jawaban low-trust (Pollinations gpt-oss-20b) — bukti search secuil 2 poin & unggul doang langsung menang
             log('🤝 [Ensemble] BEDA: DuckAI=' + dL.toUpperCase() + ' vs search=' + sL.toUpperCase() + ' (skor ' + sScore + ' vs ' + dScore + ')' + (strong ? ' → bukti search jauh lebih kuat → pakai search' : ' → bukti search lemah → tetap DuckAI'));
             return strong ? { ...rSearch, searches: searchCount } : { ...daSingle, searches: searchCount };
         }
