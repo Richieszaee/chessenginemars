@@ -1,15 +1,20 @@
 /* ============================================================
-   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v3.1.0
+   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v3.1.1
    Content script world:MAIN. Key diisi lewat POPUP (chrome.storage
    → bridge.js → postMessage) — berlaku di semua situs (Quizizz/
    Wayground, Extraordinary CBT, Moodle, Google Forms).
-   v3.1.0 BOLD + IMAGE (permintaan user: "jangan takut ngawur",
-   "image juga"): solver GOOGLE-ONLY dibuat berani — dijawab selama
-   ada bukti; nolak CUMA kalau nol bukti total (dulu margin 2x
-   bikin sering nolak). Tie → jawab opsi teratas. Multi-answer →
-   skor >= 2 masuk. SOAL GAMBAR: opsi gambar ikut (query & skor
-   dari alt/nama-file), soal gambar pakai alt + kata nama file
-   gambar soal; gambar murni tanpa teks/alt → butuh AI vision.
+   v3.1.1 RELIABILITY (dari log user "kadang bisa kadang enggak"):
+   1. Search divalidasi SW: hasil ASLI wajib ada marker (<h3>/
+      result__) — consent/captcha gak diterima jadi hasil; chain
+      gagal → retry sekali (900ms); timeout per-fetch 3.5s.
+   2. Cache jawaban DIPERTAHANKAN antar versi (dulu di-purge →
+      jawaban ilang pas refresh); cache gak bisa diterapkan →
+      dihapus & dijawab ulang (dulu instant fail).
+   3. Log deteksi di-dedupe + probe di-cache 5 dtk (dulu log 🧩
+      banjir 131 baris karena detect tiap 800ms di iframe).
+   4. Log jujur: "fase-1 KOSONG (engine diblok)" vs "ambigu", dan
+      nol-bukti bedain search-gagal vs emang-gak-ada-bukti.
+   Solver GOOGLE-ONLY berani + soal gambar (v3.1.0) tetap utuh.
    ============================================================ */
 
 
@@ -496,7 +501,7 @@
         VERIFY_BELOW: 95,              // 👈 confidence di bawah ini → jawaban DIVERIFIKASI ulang sebelum diklik (v2.5.7: 90→95, hampir semua dicek)
         WEB_SEARCH: true,             // 🔎 v2.9.0 RAG: cari konteks di Google Search dulu → AI jawab BERBASIS HASIL PENCARIAN
         WEB_SEARCH_SNIPPETS: 6,       // 🔎 max hasil yang dikirim ke AI
-        WEB_SEARCH_TIMEOUT: 10000,    // 🔎 timeout total 1 pencarian (Google→DDG→lite)
+        WEB_SEARCH_TIMEOUT: 15000,   // 🩹 v3.1.1: chain + retry di SW butuh ruang    // 🔎 timeout total 1 pencarian (Google→DDG→lite)
         MATH_RE: /√|²|³|⁴|\^|\\sqrt|\\frac|\\times|\\div|π|∫|persamaan|sederhanakan|bentuk\s+sederhana|hasil\s+dari|hitunglah|tentukan\s+nilai|nilainya|penyelesaian|pangkat|pertidaksamaan|ketidaksamaan|akar|integral|turunan|derivat|diskon|bunga|\d+\s*[\+×÷x*/]\s*\d+|∪|∩|⊆|⊂|∈|∉|\{\s*\d|himpunan|irisan|gabungan|kulumbuhan|banyak\s+anggota|n\s*\(\s*[A-Z]/i,  // 🧮 v2.8.3 + himpunan (∪ ∩ ⊆ {1,2,3}, n(A), irisan/gabungan) — tanpa minus: rentang tahun 1945-1998 gak boleh salah-picu: rentang tahun 1945-1998 gak boleh salah-picu) v2.8.1: deteksi soal MATH → prompt khusus + verifikasi silang WAJIB
         GEMINI_QUALITY_FIRST: true,    // 🧠 v2.6.0: true = Gemini FLASH PENUH dulu (paling pintar, ~20/hari → auto turun ke flash-lite → Groq). false = hemat (flash-lite dulu)
         AI_MODE: 'groq',               // 🎛️ v2.6.2: DEFAULT 'groq' (Kayak versi lama: Groq dulu) — fallback pinter: Flash → Gemma 27B → lite. Bisa ganti di popup: quality/gemma/fast/groq
@@ -510,8 +515,8 @@
 
     /* CACHE VERSIONING: ganti logika jawaban = naikin ini → cache lama auto-dibuang
        (jawaban lama yang salah gak kepake lagi). Harus ikut versi script. */
-    const CACHE_VER = 'msb-v3.1.0';   // 🗑️ prompt MCQ/vision berubah → semua ditanya ulang
-    const SCRIPT_VER = '3.1.0';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
+    const CACHE_VER = 'msb-v3.1.1';   // 🗑️ prompt MCQ/vision berubah → semua ditanya ulang
+    const SCRIPT_VER = '3.1.1';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
 
     /* =========================================================================
        KUOTA / KEY STATE (MODE UNLIMITED)
@@ -575,7 +580,7 @@
     const q = (sel, root = document) => root.querySelector(sel);
     const qa = (sel, root = document) => [...root.querySelectorAll(sel)];
 
-    let state = { blobId: null, database: {}, busy: false, aiCallCount: 0, watchdogTimer: null, domObserver: null, lastBody: null, localSession: null };
+    let state = { blobId: null, database: {}, busy: false, aiCallCount: 0, watchdogTimer: null, domObserver: null, lastBody: null, localSession: null, lastProbeT: 0, lastProbeBody: null, lastProbeHas: undefined, lastPlainOpt: -1, lastExpandOpt: -1 };   // 🩹 v3.1.1: probe TTL + dedupe log deteksi (dulu log 🧩 banjir 131 baris karena detect tiap 800ms)
     let geminiModelCache = null;
 
     function waitForDOM() { return new Promise(r => { if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', r, { once: true }); else r(); }); }
@@ -720,7 +725,7 @@
                 if (!kids.every(k => (k.className || '').toString() === c0)) return;
                 if (!best || kids.length > best.length) best = kids;
             });
-            if (best) { best.forEach(k => els.push(k)); log('🧩 opsi polos ke-detect (grup sibling seragam):', best.length); }
+            if (best) { best.forEach(k => els.push(k)); if (state.lastPlainOpt !== best.length) { log('🧩 opsi polos ke-detect (grup sibling seragam):', best.length); state.lastPlainOpt = best.length; } }   // 🩹 v3.1.1: log sekali per jumlah — dulu tiap probe 800ms = 131 baris
         }
         // 🧹 v2.5.7: buang tombol UI (bukan jawaban) + duplikat — biar AI & klik gak nyasar
         const UI_WORD_RE = /^(skip|next|prev(ious)?|submit|kirim|lanjut(berikutnya)?|mulai|start|exit|keluar|quit|report|lapor(hilang)?|hint|bantuan|50\s*\/?\s*50|power\s*up|bonus|erase|remove|hapus|check|periksa|timer|waktu|score|skor|poin(t)?s?|streak|combo|play|main lagi?|join|gabung|ready|siap|lobby|leave|cancel|batal|close|tutup|reload|refresh|help|settings|pengaturan|fullscreen|layar\s*penuh|volume|suara|mute|game\s*over|menang|kalah|welcome|selamat\s*datang|logo|quizizz|wayground|menu|home|beranda|dashboard|profil|logout|keluar\s*akun|\d{1,2}\s*\/\s*\d{1,2})$/i;
@@ -840,7 +845,7 @@
         while ((!result.typeInfo.options || result.typeInfo.options.length === 0) && tries < 5 && expand && expand.parentElement && expand.parentElement !== document.body) {
             expand = expand.parentElement;
             const ti2 = detectQuestionType(expand);
-            if (ti2.options && ti2.options.length > 0) { result.typeInfo = ti2; result.options = ti2.options; log('🔎 root di-expand ke induk (+' + (tries + 1) + ') → opsi ketemu:', ti2.options.length); }
+            if (ti2.options && ti2.options.length > 0) { result.typeInfo = ti2; result.options = ti2.options; if (state.lastExpandOpt !== ti2.options.length) { log('🔎 root di-expand ke induk (+' + (tries + 1) + ') → opsi ketemu:', ti2.options.length); state.lastExpandOpt = ti2.options.length; } }   // 🩹 v3.1.1: dedupe
             tries++;
         }
         // 📖 v2.5.8: teks soal kependekan (<30 char, root sempit) → naik ke induk cari
@@ -1645,17 +1650,24 @@
         //    kalau frame itu PUNYA soal (biar gak nongol di iframe iklan/script pihak ketiga).
         const isTop = window === window.top;
         if (ballHidden()) { const eb = document.getElementById('msb-container'); if (eb) eb.remove(); noQuizStreak = 0; return; }
+        const probeQuiz = () => {   // 🩹 v3.1.1: deteksi di-cache 5 dtk — dulu ensureWidget (tiap 800ms) re-detect + log terus di iframe quiz
+            const now = Date.now();
+            if (state.lastProbeBody === document.body && state.lastProbeHas !== undefined && now - state.lastProbeT < 5000) return state.lastProbeHas;
+            state.lastProbeT = now; state.lastProbeBody = document.body;
+            state.lastProbeHas = detectQuestions().length > 0 || location.search.includes('msb=on');
+            return state.lastProbeHas;
+        };
         // 👁️ ALWAYS_SHOW = true → bola tampil di SEMUA website (lewati cek soal).
         //    false → perilaku lama: cuma muncul di halaman yang ke-detect ada soal.
         if (!isTop) {   // 🪟 iframe: bola cuma kalau frame ini ada soal (ALWAYS_SHOW gak berlaku di iframe, anti iframe iklan)
-            const qs = detectQuestions(); const hasQuiz = qs.length > 0 || location.search.includes('msb=on');
+            const hasQuiz = probeQuiz();   // 🩹 v3.1.1: TTL probe
             if (!hasQuiz) {
                 if (++noQuizStreak >= 8 && Date.now() > protectUntil) { const eb = document.getElementById('msb-container'); if (eb) eb.remove(); }
                 return;
             }
             noQuizStreak = 0;
         } else if (!CONFIG.ALWAYS_SHOW) {
-            const qs = detectQuestions(); const hasQuiz = qs.length > 0 || location.search.includes('msb=on');
+            const hasQuiz = probeQuiz();   // 🩹 v3.1.1: TTL probe
             if (!hasQuiz) {
                 // 👇 JANGAN langsung hapus! Situs/ekstensi kadang nyembunyiin konten sesaat
                 //    (right-click / tombol samping mouse / animasi) → deteksi kosong kilat-2an.
@@ -1767,7 +1779,7 @@
         const STOP = new Set('yang dari adalah ada dan atau untuk dengan ini itu merupakan soal dalam oleh pada jika maka karena tidak bukan juga akan telah sudah pernah semua setiap berapakah manakah berikan sebutkan jelaskan disebut sebagai nomor the of and or is are what which for with that this from was were has have'.split(' '));
         const qWords = norm(qBase).split(' ').filter(w => w.length >= 3 && !STOP.has(w));
         log('🌐 [GoogleOnly] mulai (tanpa api key):', qBase.substring(0, 70));
-        const scores = {}; let searchCount = 0;
+        const scores = {}; let searchCount = 0, emptyCount = 0;
         const isMulti = !!(content.typeInfo && content.typeInfo.multi);
         // FASE 1 — 1 query: teks soal doang
         const r1 = await bridgeSearch(qBase); searchCount++;
@@ -1791,14 +1803,14 @@
             }
         }
         // FASE 2 — tiap opsi query sendiri
-        log('🌐 [GoogleOnly]' + (res1.length ? ' fase-1 ambigu/kosong →' : '') + ' fase-2 per-opsi (' + opts.length + ' query)');
+        log('🌐 [GoogleOnly]' + (res1.length ? ' fase-1 ambigu (' + res1.length + ' hasil) →' : ' fase-1 KOSONG (halaman hasil gak ke-parse / engine diblok) →') + ' fase-2 per-opsi (' + opts.length + ' query)');
         for (const o of opts) {
             const optWords = norm(o.text).split(' ').filter(w => w.length >= 2).slice(0, 12);
             const oq = (qWords.join(' ') + ' ' + optWords.join(' ')).trim().substring(0, 200);
             const r = await bridgeSearch(oq); searchCount++;
             await sleep(400);
             const res = r && r.src && r.src !== 'none' ? parseSearchResults(r.html, r.src) : [];
-            if (!res.length) continue;
+            if (!res.length) { emptyCount++; continue; }
             const body = norm(res.join('\n'));
             const optText = norm(o.text);
             let sc = 0;
@@ -1815,7 +1827,7 @@
             log('🌐 [GoogleOnly] multi pilih:', picks.join(', ').toUpperCase());
             return { answer: picks, confidence: 55, model: 'google-only-multi', searches: searchCount };
         }
-        if (tS < 2) { log('🌐 [GoogleOnly] nol bukti (skor ' + tS + ' vs ' + sS + ') — gak ada kata soal yang muncul di hasil'); return null; }   // 🌐 v3.1.0: DIBUAT BERANI — dulu margin 2x diwajibkan bikin sering nolak; sekarang jawab selama ada bukti
+        if (tS < 2) { log('🌐 [GoogleOnly] nol bukti (skor ' + tS + ' vs ' + sS + ')' + (emptyCount === searchCount ? ' — SEMUA search balik kosong: engine diblok/halaman gak ke-parse (coba run lagi — kadang Google ngeblok sesaat)' : ' — gak ada kata soal yang muncul di hasil')); return null; }   // 🌐 v3.1.0 berani; 🩹 v3.1.1 bedain search-gagal vs gak-ada-bukti
         const conf = Math.max(45, Math.min(88, 55 + Math.round((tS - sS) * 2)));
         log('🌐 [GoogleOnly] fase-2 menang:', top.letter.toUpperCase(), '(skor ' + tS + ' vs ' + sS + ', ' + searchCount + ' search)');
         return { answer: top.letter, confidence: conf, model: 'google-only-f2', searches: searchCount };
@@ -1836,7 +1848,8 @@
         const root = qs[i].root; const content = extractQuestionContent(qs[i]); const hash = content.text ? hashQ(content.text) : null; const hasImg = content.images.length > 0;
             log(`[${i + 1}/${qs.length}] Tipe: ${content.typeInfo.type} | Options: ${content.options.length} | Imgs: ${content.images.length}`);
             if (content.typeInfo.type === 'unknown') { addMark(root, 'fail'); fail++; continue; }
-            if (hash && state.database[hash]) { const d = state.database[hash]; if (applyAnswer(root, d.answer, content.typeInfo)) { addMark(root, 'ok'); ok++; } else { addMark(root, 'fail'); fail++; } continue; }
+            if (hash && state.database[hash]) { const d = state.database[hash]; if (applyAnswer(root, d.answer, content.typeInfo)) { addMark(root, 'ok'); ok++; log('💾 [' + (i + 1) + '/' + qs.length + '] dari cache →', String(d.answer).toUpperCase()); continue; }
+                log('⚠️ [' + (i + 1) + '/' + qs.length + '] jawaban cache gak bisa diterapkan (opsi berubah?) → jawab ulang'); delete state.database[hash]; }   // 🩹 v3.1.1: dulu instant fail tanpa retry — sekarang fall-through ke solver
             const goOnly = CONFIG.AI_BACKEND === 'google' || noKey;   // 🌐 v3.0.0: GOOGLE-ONLY — jawab langsung dari hasil Google Search (tanpa api key)
             let result = goOnly ? await solveBySearch(content) : null;
             if (!result && !noKey) result = await askAI(content);   // search gak yakin & ada key → AI lanjut (search gak bisa math/soal gambar)
@@ -1865,7 +1878,7 @@
         keyState = loadKeyState(); saveKeyState();
         state.blobId = localStorage.getItem(CONFIG.STORAGE_KEY); if (!state.blobId) { const id = await newBlob(); if (id) { state.blobId = id; localStorage.setItem(CONFIG.STORAGE_KEY, id); } }
         state.database = await readDB(state.blobId);
-        if (state.database.__ver !== CACHE_VER) { log('🗑️ Cache versi lama dibuang (logika jawaban baru)'); state.database = { __ver: CACHE_VER }; if (state.blobId) await writeDB(state.blobId, state.database); }
+        if (state.database.__ver !== CACHE_VER) { const n = Object.keys(state.database).filter(k => k !== '__ver').length; state.database.__ver = CACHE_VER; if (state.blobId) await writeDB(state.blobId, state.database); log('💾 Cache lama (' + n + ' jawaban) DIPERTAHANKAN (v3.1.1) — refresh gak bikin jawaban ilang lagi'); }   // 🩹 v3.1.1: dulu di-purge tiap naik versi → jawaban yang udah kejawab hilang
         updateBadge(); setupWatchdog();
         const { keys, live } = liveGeminiKeys();
         if (!keys.length && !localAIReady()) log('⚠️ Isi GEMINI_API_KEYS di CONFIG (atau enable AI lokal Chrome)');
