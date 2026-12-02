@@ -1,12 +1,11 @@
 /* ============================================================
-   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v2.8.0
+   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v2.8.1
    Content script world:MAIN. Key diisi lewat POPUP (chrome.storage
    → bridge.js → postMessage) — berlaku di semua situs.
-   v2.8.0 SMART IMAGE: loader 4-tahap (CORS → no-CORS → fetch→blob
-   → bridge BINARY imun CSP) — gambar server sekolah/CBT tanpa CORS
-   tetap sampai ke AI. Lazy-src/srcset/CSS-background ikut dikumpul.
-   Cap total 5 gambar/request (Groq limit) + KB budget. Prompt
-   vision: grafik/peta/tabel/diagram dibaca detail.
+   v2.8.1 MATH SMART: ekstraksi MathJax/KaTeX (TeX mentah / MathML
+   di-linearize √(a), (a)/(b), b^e) + pangkat unicode → ^2. Prompt
+   MATH khusus (akar: 3√2×√6=3√12=6√3, radical jangan dibuang) +
+   soal math WAJIB verifikasi silang walau confidence tinggi.
    ============================================================ */
 
 
@@ -491,6 +490,7 @@
         MIN_APPLY_SCORE: 60,
         MIN_AI_CONFIDENCE: 40,
         VERIFY_BELOW: 95,              // 👈 confidence di bawah ini → jawaban DIVERIFIKASI ulang sebelum diklik (v2.5.7: 90→95, hampir semua dicek)
+        MATH_RE: /√|²|³|⁴|\^|\\sqrt|\\frac|\\times|\\div|π|∫|persamaan|sederhanakan|bentuk\s+sederhana|hasil\s+dari|hitunglah|tentukan\s+nilai|nilainya|penyelesaian|pangkat|akar|integral|turunan|derivat|diskon|bunga|\d+\s*[\+×÷x*/]\s*\d+/i,  // 🧮 (tanpa minus: rentang tahun 1945-1998 gak boleh salah-picu) v2.8.1: deteksi soal MATH → prompt khusus + verifikasi silang WAJIB
         GEMINI_QUALITY_FIRST: true,    // 🧠 v2.6.0: true = Gemini FLASH PENUH dulu (paling pintar, ~20/hari → auto turun ke flash-lite → Groq). false = hemat (flash-lite dulu)
         AI_MODE: 'groq',               // 🎛️ v2.6.2: DEFAULT 'groq' (Kayak versi lama: Groq dulu) — fallback pinter: Flash → Gemma 27B → lite. Bisa ganti di popup: quality/gemma/fast/groq
 
@@ -503,8 +503,8 @@
 
     /* CACHE VERSIONING: ganti logika jawaban = naikin ini → cache lama auto-dibuang
        (jawaban lama yang salah gak kepake lagi). Harus ikut versi script. */
-    const CACHE_VER = 'msb-v2.8.0';   // 🗑️ prompt MCQ/vision berubah → semua ditanya ulang
-    const SCRIPT_VER = '2.8.0';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
+    const CACHE_VER = 'msb-v2.8.1';   // 🗑️ prompt MCQ/vision berubah → semua ditanya ulang
+    const SCRIPT_VER = '2.8.1';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
 
     /* =========================================================================
        KUOTA / KEY STATE (MODE UNLIMITED)
@@ -574,7 +574,14 @@
     function waitForDOM() { return new Promise(r => { if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', r, { once: true }); else r(); }); }
     function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
     function norm(s) { return (s || '').replace(/\s+/g, ' ').replace(/[^\w\s]/g, '').trim().toLowerCase(); }
-    function cleanText(s) { return (s || '').replace(/\s+/g, ' ').trim(); }
+    function fixMathChars(s) { return String(s || '').replace(/²/g, '^2').replace(/³/g, '^3').replace(/⁴/g, '^4').replace(/⁵/g, '^5').replace(/½/g, '(1/2)').replace(/¼/g, '(1/4)').replace(/¾/g, '(3/4)'); }   // 🧮 v2.8.1: pangkat unicode → ^2 (AI baca lebih akurat)
+    /* 🧮 v2.8.1: linearize MathML → teks berstruktur (√(…), (a)/(b), b^e) — textContent polos
+       BUAANG struktur: √12 → "12", 6√3 → "63" → AI salah baca total */
+    function linMath(n) {
+        const lin = (nd) => { if (!nd) return ''; if (nd.nodeType === 3) return nd.nodeValue || ''; if (nd.nodeType !== 1) return ''; const tag = (nd.tagName || '').toLowerCase(); const kids = Array.from(nd.childNodes).map(lin).join(''); if (tag === 'msqrt') return '√(' + kids + ')'; if (tag === 'mfrac') { const ch = Array.from(nd.children || []); return '(' + lin(ch[0]) + ')/(' + lin(ch[1]) + ')'; } if (tag === 'msup') { const ch = Array.from(nd.children || []); return lin(ch[0]) + '^' + lin(ch[1]); } if (tag === 'msub') { const ch = Array.from(nd.children || []); return lin(ch[0]) + '_' + lin(ch[1]); } return kids; };
+        return lin(n).replace(/\s+/g, ' ').trim();
+    }
+    function cleanText(s) { return fixMathChars((s || '').replace(/\s+/g, ' ').trim()); }
     /* matchSite — hostname dulu, lalu penanda KONTEN (utk Extraordinary CBT dkk yg
        domain-nya bebas per-sekolah). Hasil positif di-cache biar gak scan terus. */
     let siteCache = null;
@@ -702,7 +709,19 @@
         if (site && site.questionTextSel) { const t = q(site.questionTextSel, root); if (t) return cleanText(t.innerText); }
         // 📖 SOAL PANJANG (v2.5.2): ambil TEKS PENUH root dulu (minus opsi/input/icon) —
         //    dulu loop kandidat berhenti di paragraf pertama → AI cuma nerima pembuka doang → ngawur.
-        const clone = root.cloneNode(true); clone.querySelectorAll('input,select,textarea,button,[class*="option" i],[class*="answer" i],[role="radio"],[role="checkbox"],svg,img,[class*="icon" i],[class*="timer" i],[class*="badge" i]').forEach(n => n.remove());
+        const clone = root.cloneNode(true);
+        // 🧮 v2.8.1: ekstraksi MATH — soal yang dirender MathJax/KaTeX (SVG/span terpisah) kehilangan
+        //    simbol saat dibaca textContent → AI salah baca soal. Container math DIGANTI teks aslinya
+        //    (TeX mentah, atau MathML di-linearize) sebelum dibaca.
+        clone.querySelectorAll('mjx-container,.MathJax,.MathJax_Display,.katex').forEach(m => {
+            let tex = m.getAttribute('data-latex') || m.getAttribute('alttext') || '';
+            if (!tex) { const an = m.querySelector('annotation[encoding*="x-tex"]'); if (an) tex = (an.textContent || '').trim(); }
+            if (!tex && m.parentElement) { const sc = m.parentElement.querySelector('script[type*="math/tex"]'); if (sc) tex = (sc.textContent || '').trim(); }
+            if (!tex) { const mm = m.querySelector('mjx-assistive-mml math,.katex-mathml math'); if (mm) tex = linMath(mm); }
+            if (tex) m.parentNode.replaceChild(document.createTextNode(' ' + tex + ' '), m);
+        });
+        clone.querySelectorAll('script[type*="math/tex"]').forEach(sc => { sc.parentNode.replaceChild(document.createTextNode(' ' + (sc.textContent || '') + ' '), sc); });
+        clone.querySelectorAll('input,select,textarea,button,[class*="option" i],[class*="answer" i],[role="radio"],[role="checkbox"],svg,img,[class*="icon" i],[class*="timer" i],[class*="badge" i]').forEach(n => n.remove());
         const full = cleanText(clone.innerText);
         if (full.length > 5) return full;
         const cands = qa('[class*="question-text" i],[class*="questionText" i],[class*="prompt" i],[class*="stem" i],[class*="qtext" i],h1,h2,h3,h4,p,[role="heading"]', root);
@@ -944,6 +963,7 @@
         const t = content.typeInfo; const hasImg = content.images.length > 0;
         let p = `You are an expert exam solver. Answer ACCURATELY based on your knowledge. If truly uncertain, still pick the MOST LIKELY option.\n\n`;
         if (hasImg) p += `⚠️ ${content.images.length} image(s) attached. READ THE IMAGES CAREFULLY first.\n\n`;
+        if (CONFIG.MATH_RE.test(content.text || '')) p += `🧮 MATH PROBLEM — work through it STEP BY STEP before answering:\n- Radicals: √a·√b = √(ab). Simplify by extracting perfect squares (example: 3√2 × √6 = 3√12 = 3·2√3 = 6√3 — the radical STAYS, never drop it at the end).\n- Follow the order of operations. Handle exponents, fractions, and negative signs carefully.\n- After computing, compare your result with EVERY option's value. If asked for "bentuk sederhana" (simplest form), pick the fully simplified option.\n\n`;
         p += `=== QUESTION TEXT ===\n${content.text || '(no text — see image)'}\n`;
         p += `\n=== TIPS ===\n- Read ALL options first, eliminate the obviously wrong ones.\n- If the question contains "NOT", "kecuali", "except", "yang BUKAN", "salah" → choose the option that does NOT fit.\n- Beware of options that are true statements but do NOT answer the question.\n- Multiple choice: your answer letter MUST correspond to exactly ONE listed option. Re-check the mapping before answering.\n- Images are sent SEPARATELY at high resolution, each labeled: "Gambar soal #N" = question image, "GAMBAR OPSI X" = option image. Look at EVERY image completely before answering.
 - Read ALL text, numbers, axis labels, units, legends, map keys, and table cells in every image — zoom mentally into small labels and handwriting.
@@ -1362,10 +1382,12 @@
         /* 🔍 VERIFICATION PASS — jawaban confidence < VERIFY_BELOW ditanya ulang
            secara independen; kalau hasil verifikasi beda → pakai hasil verifikasi. */
         const maybeVerify = async (c, r) => {
-            if (!r || !r.answer || (r.confidence || 50) >= CONFIG.VERIFY_BELOW) return r;
+            if (!r || !r.answer) return r;
+            const mathQ = CONFIG.MATH_RE.test((c && c.text) || '');
+            if (!mathQ && (r.confidence || 50) >= CONFIG.VERIFY_BELOW) return r;   // 🧮 v2.8.1: soal MATH selalu dicek ulang — dulu jawaban confident tapi salah (3√2×√6 → "6") lolos tanpa verifikasi
             if (state.aiCallCount >= CONFIG.MAX_AI_CALLS) return r;
             const vc = { ...c, __verify: r.answer };
-            log(`🔍 Verifikasi (confidence ${r.confidence} < ${CONFIG.VERIFY_BELOW}): cek ulang jawaban "${r.answer}"`);
+            log(mathQ ? `🧮 Soal math — verifikasi silang WAJIB: cek ulang jawaban "${r.answer}"` : `🔍 Verifikasi (confidence ${r.confidence} < ${CONFIG.VERIFY_BELOW}): cek ulang jawaban "${r.answer}"`);
             // 🔀 VERIFIKASI SILANG (v2.7.0): pakai keluarga model BERBEDA dari yang menjawab
             const fromGroq = r.model && /llama|groq|qwen|compound/i.test(r.model);
             const v = fromGroq ? (await tryGemini(vc) || await tryGroq(vc) || await tryCerebras(vc) || await tryGithub(vc))
