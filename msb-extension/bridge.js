@@ -61,6 +61,20 @@
         }
     });
 
+    /* ---- (2c) DUCK.AI relay (v3.1.5): AI GRATIS tanpa key via background SW ---- */
+    window.addEventListener('message', (e) => {
+        if (e.source !== window || !e.data || e.data.type !== 'msb_duckai') return;
+        const { id, prompt } = e.data;
+        try {
+            chrome.runtime.sendMessage({ type: 'msb_bg_duckai', prompt }, (res) => {
+                if (chrome.runtime.lastError || !res) res = { ok: false, error: 'SW gak jawab' };
+                try { window.postMessage({ type: 'msb_duckai_result', id, ok: res.ok, text: res.text, model: res.model, error: res.error }, '*'); } catch (err) {}
+            });
+        } catch (err) {
+            try { window.postMessage({ type: 'msb_duckai_result', id, ok: false, error: String(err) }, '*'); } catch (e2) {}
+        }
+    });
+
     /* ---- (3) fallback inject buat Chrome jadul ---- */
     function tryInject() {
         try {

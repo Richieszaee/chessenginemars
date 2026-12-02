@@ -1,16 +1,15 @@
 /* ============================================================
-   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v3.1.4
+   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v3.1.5
    Content script world:MAIN. Key diisi lewat POPUP (chrome.storage
    → bridge.js → postMessage) — berlaku di semua situs (Quizizz/
    Wayground, Extraordinary CBT, Moodle, Google Forms).
-   v3.1.4 UNLIMITED-READY (dari user: "kebanyakan jadi gak bisa"):
-   - 6 engine search dgn ROTASI (engine terakhir-sukses dicoba
-     duluan → bebar tersebar): Google → DDG html → Bing → Mojeek →
-     Ecosia → DDG lite, semua marker-validasi + retry.
-   - Pacing acak antar search (anti pola-mesin diblok).
-   - Groq 429 → hormati retry-after + cooldown 3x beruntun (gak
-     buang kuota). LocalMath (linier = gratis & selalu benar) +
-     cache persisten = makin sedikit call ke internet.
+   v3.1.5 FREE-AI (ide user: "pakai AI gratis dari browser"):
+   🤖 DUCK.AI — AI GRATIS TANPA KEY (duck.ai via background SW):
+   mode tanpa key = LocalMath → duck.ai → Google-search scoring →
+   Pollinations. Mode AI: duck.ai jadi penyelamat terakhir chain.
+   🧠 Groq katalog di-refresh: llama-3.3/llama-4/compound dst. di-
+   shutdown Groq (Jul-Sep 2026) — yang tersisa: qwen/qwen3.8-27b.
+   6 engine search + rotasi, LocalMath, cache persisten tetap.
    ============================================================ */
 
 
@@ -470,7 +469,8 @@
 
         /* ---- Backend gratis pengganti Pollinations (semua OpenAI-compatible, key GRATIS) ---- */
         GROQ_API_KEY: '',              // ⭐ UTAMA: GRATIS https://console.groq.com/keys — gpt-oss-120b: 1.000 req/hari, 30/menit, tanpa kartu
-        GROQ_MODELS: ['llama-3.3-70b-versatile', 'kimi-k2-instruct', 'meta-llama/llama-4-maverick-17b-128e-instruct', 'meta-llama/llama-4-scout-17b-16e-instruct', 'deepseek-r1-distill-llama-70b', 'qwen/qwen3-32b', 'groq/compound-mini'],   /* 🧠 v2.8.6 SMART-FIRST (teks): 1. llama-3.3-70b (teks terpintar+format rapi) 2. kimi-k2 (1T MoE flagship 262K) 3-4. Maverick/Scout (vision) 5. deepseek-r1-distill (math specialist, <think>=hidden) 6. qwen3-32b 7. compound-mini. Soal bergambar tetap Scout/Maverick duluan (vision). 🚫 gpt-oss (v2.6.5). */
+        GROQ_MODELS: ['qwen/qwen3.8-27b', 'llama-3.3-70b-versatile', 'kimi-k2-instruct', 'meta-llama/llama-4-maverick-17b-128e-instruct', 'meta-llama/llama-4-scout-17b-16e-instruct', 'deepseek-r1-distill-llama-70b', 'qwen/qwen3-32b', 'groq/compound-mini'],   // 🧠 v3.1.5: Groq shutdown llama-3.3 (16/8/26), llama-4 & qwen3-32b (17/7/26), compound-mini (21/9/26) — yg tersisa gratis: qwen3.8-27b (gpt-oss DILARANG user); model lama dibiarkan — 404 auto-blacklist v2.9.1
+        DUCKAI_MODELS: ['gpt-4o-mini', 'mistralai/Mistral-Small-24B-Instruct-2501', 'meta-llama/Llama-3.3-70B-Instruct-Turbo'],   // 🤖 v3.1.5: duck.ai — AI GRATIS tanpa key (DuckDuckGo); dicoba berurutan   /* 🧠 v2.8.6 SMART-FIRST (teks): 1. llama-3.3-70b (teks terpintar+format rapi) 2. kimi-k2 (1T MoE flagship 262K) 3-4. Maverick/Scout (vision) 5. deepseek-r1-distill (math specialist, <think>=hidden) 6. qwen3-32b 7. compound-mini. Soal bergambar tetap Scout/Maverick duluan (vision). 🚫 gpt-oss (v2.6.5). */
         GROQ_VISION_MODELS: ['meta-llama/llama-4-scout-17b-16e-instruct', 'meta-llama/llama-4-maverick-17b-128e-instruct'],   // 👁️ model VISION Groq (bisa baca gambar, multimodal)
         CEREBRAS_API_KEY: '',          // GRATIS di https://cloud.cerebras.ai — 1 juta token/hari, 30 req/menit
         CEREBRAS_MODELS: ['llama-3.3-70b', 'gpt-oss-120b', 'llama3.1-8b'],
@@ -512,7 +512,7 @@
     /* CACHE VERSIONING: ganti logika jawaban = naikin ini → cache lama auto-dibuang
        (jawaban lama yang salah gak kepake lagi). Harus ikut versi script. */
     const CACHE_VER = 'msb-v3.1.1';   // 🗑️ prompt MCQ/vision berubah → semua ditanya ulang
-    const SCRIPT_VER = '3.1.4';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
+    const SCRIPT_VER = '3.1.5';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
 
     /* =========================================================================
        KUOTA / KEY STATE (MODE UNLIMITED)
@@ -984,6 +984,22 @@
             }
             return out.slice(0, CONFIG.WEB_SEARCH_SNIPPETS);
         } catch (e) { return []; }
+    }
+    /* 🤖 DUCK.AI RELAY (v3.1.5) — AI GRATIS tanpa key lewat background SW
+       (duckduckgo.com/duckchat: status → token x-vqd-4 → chat SSE). */
+    let duckSeq = 0; const duckPending = new Map();
+    window.addEventListener('message', e => {
+        if (e.source !== window || !e.data || e.data.type !== 'msb_duckai_result') return;
+        const p = duckPending.get(e.data.id); if (!p) return;
+        duckPending.delete(e.data.id); p(e.data);
+    });
+    function bridgeDuckAI(prompt) {
+        return new Promise(resolve => {
+            const id = 'd' + (++duckSeq) + '_' + Date.now();
+            const t = setTimeout(() => { duckPending.delete(id); resolve(null); }, 20000);
+            duckPending.set(id, r => { clearTimeout(t); resolve(r); });
+            try { window.postMessage({ type: 'msb_duckai', id, prompt }, '*'); } catch (e) { clearTimeout(t); duckPending.delete(id); resolve(null); }
+        });
     }
     async function webSearchFor(content) {
         try {
@@ -1469,6 +1485,18 @@
         return { error: 'Pollinations gagal — ' + lastErr };
     }
 
+    /* 🤖 askAIDuckAI (v3.1.5): AI GRATIS via duck.ai — tanpa key sama sekali.
+       Dicoba di mode GOOGLE-ONLY sebelum search scoring, dan di ujung chain
+       askAI (setelah semua provider) sebagai penyelamat terakhir keyless. */
+    async function askAIDuckAI(content) {
+        if (keyState.dead['DuckAI']) return { error: 'DuckAI dimatikan hari ini (gagal berulang) — msb.resetQuota() buat reset' };
+        const prompt = buildPrompt(content);
+        const r = await bridgeDuckAI(prompt);
+        if (!r || !r.ok || !r.text) return { error: 'duck.ai gak balas (' + ((r && r.error) || 'timeout/blok jaringan') + ')' };
+        const parsed = parseAIResponse(r.text); if (parsed.error) return parsed;
+        return { ...parsed, model: 'duckai:' + (r.model || 'duck') };
+    }
+
     /* =========================================================================
        BACKEND 4: AI LOKAL CHROME (fallback gratis, tanpa key)
        ========================================================================= */
@@ -1567,11 +1595,11 @@
         let r = null;
         if (CONFIG.AI_BACKEND === 'gemini') {
             // paksa Gemini dulu untuk SEMUA soal
-            r = await tryGemini() || await tryGroq() || await tryCerebras() || await tryGithub() || await tryOpenRouter() || await tryPolli() || await tryLocal();
+            r = await tryGemini() || await tryGroq() || await tryCerebras() || await tryGithub() || await tryOpenRouter() || await tryPolli() || (await askAIDuckAI(content)) || await tryLocal();   // 🤖 v3.1.5: DuckAI gratis sbg penyelamat keyless
         } else if (hasImg) {
-            r = await tryGemini() || await tryGroq() || await tryCerebras() || await tryGithub() || await tryOpenRouter() || await tryPolli() || await tryLocal();
+            r = await tryGemini() || await tryGroq() || await tryCerebras() || await tryGithub() || await tryOpenRouter() || await tryPolli() || (await askAIDuckAI(content)) || await tryLocal();   // 🤖 v3.1.5: DuckAI gratis sbg penyelamat keyless
         } else {
-            r = await tryGemini() || await tryGroq() || await tryCerebras() || await tryGithub() || await tryOpenRouter() || await tryPolli() || await tryLocal();
+            r = await tryGemini() || await tryGroq() || await tryCerebras() || await tryGithub() || await tryOpenRouter() || await tryPolli() || (await askAIDuckAI(content)) || await tryLocal();   // 🤖 v3.1.5: DuckAI gratis sbg penyelamat keyless
         }
         r = await maybeVerify(content, r);
         return r || { error: 'Semua backend gagal' };
@@ -1830,6 +1858,8 @@
         const txt = dec(content.text || '');
         const preOpts = (content.options || []).map(o => ({ letter: o.letter, text: dec(o.text || '') })).filter(o => o.text && o.text.length >= 1).slice(0, 6);
         const lm = tryLocalMath(content, preOpts); if (lm) return lm;   // 🧮 v3.1.3: linier sederhana dijawab deterministik dulu (murah & selalu benar)
+        if (!content.__verify) { const da = await askAIDuckAI(content); if (da && da.answer) { log('🤖 [DuckAI] AI gratis (tanpa key) jawab:', String(da.answer).toUpperCase(), '(' + da.model + ')'); return { ...da, searches: 0 }; } }   // 🤖 v3.1.5: duck.ai dulu — gak ada throttle search; kalau gagal/blok → lanjut search
+
         if (CONFIG.MATH_RE.test(txt) && !/himpunan|irisan|gabungan|kulumbuhan|union/i.test(txt)) return null;
         const fileWords = (src) => { try { const f = decodeURIComponent((new URL(src, location.href).pathname.split('/').pop() || '')); return f.replace(/\.[a-z0-9]{2,5}$/i, '').split(/[^a-zA-Z0-9]+/).filter(w => w.length >= 3 && !/^(img|image|images|soal|gambar|photo|foto|download|thumb|thumbnail|media|asset|assets|question|quiz|no|opt|opsi)$/i.test(w)).slice(0, 5); } catch (e) { return []; } };   // 🖼️ v3.1.0: kata bermakna dari nama file gambar
         let opts = (content.options || []).filter(o => (o.text && o.text.length >= 2) || o.imageSrc).slice(0, 6);   // 🖼️ v3.1.0: opsi GAMBAR ikut (Quizizz/Moodle opsi berupa gambar)
@@ -1912,7 +1942,7 @@
         let ok = 0, fail = 0, warn = 0, imgOK = 0; const newAI = {};   // 🩹 v2.9.1: DI LUAR try — dulu di dalam try → setelah finally `ok is not defined` (error tiap selesai run)
         const noKey = !CONFIG.GROQ_API_KEY && !geminiKeys().length && !CONFIG.OPENROUTER_API_KEY && !CONFIG.CEREBRAS_API_KEY && !CONFIG.GITHUB_TOKEN && !localAIReady();   // 🌐 v3.0.0: gak ada key sama sekali → mode GOOGLE-ONLY
         try {
-        log('=== MULAI v' + SCRIPT_VER + ' ===  Total soal:', qs.length, '| backend:', (CONFIG.AI_BACKEND === 'google' || noKey) ? '🌐 GOOGLE-ONLY (tanpa api key)' : CONFIG.AI_BACKEND, '| gemini keys:', geminiKeys().length, `(hidup: ${liveGeminiKeys().live.length})`, '| openrouter:', CONFIG.OPENROUTER_API_KEY ? 'ada' : 'kosong', '| local:', localAIReady());
+        log('=== MULAI v' + SCRIPT_VER + ' ===  Total soal:', qs.length, '| backend:', (CONFIG.AI_BACKEND === 'google' || noKey) ? '🌐 NO-KEY SMART (DuckAI gratis + search)' : CONFIG.AI_BACKEND, '| gemini keys:', geminiKeys().length, `(hidup: ${liveGeminiKeys().live.length})`, '| openrouter:', CONFIG.OPENROUTER_API_KEY ? 'ada' : 'kosong', '| local:', localAIReady());
         if (CONFIG.GEMINI_API_KEY) await getGeminiModelCandidates();
         state.database = await readDB(state.blobId);
         for (let i = 0; i < qs.length; i++) {

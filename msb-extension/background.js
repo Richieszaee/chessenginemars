@@ -8,7 +8,11 @@
      Google → DDG html → Bing → Mojeek → Ecosia → DDG lite.
    - Validasi marker hasil asli (consent/captcha ditolak).
    - Timeout per-fetch 3 dtk; chain gagal total → retry sekali
-     (1.4 dtk) — blok sementara biasanya lewat di coba ke-2. */
+     (1.4 dtk) — blok sementara biasanya lewat di coba ke-2.
+   v3.1.5: DUCK.AI — AI GRATIS tanpa key (duckduckgo.com/duckchat):
+   GET /duckchat/v1/status → token header x-vqd-4 → POST /chat
+   (SSE, token di field "message"); vqd di-cache 4 menit; 403 →
+   refresh token sekali; model dicoba berurutan sampai ada jawaban. */
 (function () {
     'use strict';
     async function tryFetch(url) {
@@ -46,6 +50,56 @@
         }
         return { src: 'none', html: '' };
     }
+    /* ---------- 🤖 DUCK.AI (AI gratis tanpa key) ---------- */
+    const DUCK_MODELS = ['gpt-4o-mini', 'mistralai/Mistral-Small-24B-Instruct-2501', 'meta-llama/Llama-3.3-70B-Instruct-Turbo'];
+    let vqd = '', vqdT = 0;
+    async function duckFetch(url, init, timeout) {
+        try {
+            const c = new AbortController();
+            const t = setTimeout(() => c.abort(), timeout || 8000);
+            try {
+                const r = await fetch(url, Object.assign({ signal: c.signal }, init || {}));
+                if (!r.ok) return { err: r.status };
+                return { text: await r.text(), hdr: (n) => r.headers.get(n) };
+            } finally { clearTimeout(t); }
+        } catch (e) { return { err: String(e).slice(0, 60) }; }
+    }
+    async function getVqd(force) {
+        if (vqd && !force && Date.now() - vqdT < 240000) return vqd;
+        const r = await duckFetch('https://duckduckgo.com/duckchat/v1/status', { headers: { 'x-vqd-accept': 'Chat/1.0' } }, 4000);
+        const t = r && r.hdr && r.hdr('x-vqd-4');
+        if (t) { vqd = t; vqdT = Date.now(); return t; }
+        return '';
+    }
+    async function duckAI(prompt) {
+        for (const model of DUCK_MODELS) {
+            for (let attempt = 0; attempt < 2; attempt++) {
+                const tok = await getVqd(attempt > 0);
+                if (!tok) break;
+                const r = await duckFetch('https://duckduckgo.com/duckchat/v1/chat', {
+                    method: 'POST',
+                    headers: { 'x-vqd-4': tok, 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ model, messages: [{ role: 'user', content: prompt }] })
+                }, 9000);
+                if (r.err) { if (attempt === 0 && (r.err === 403 || r.err === 401)) continue; break; }   // 403 → token mati → refresh sekali
+                let out = '';
+                for (const line of (r.text || '').split('\n')) {
+                    const d = line.startsWith('data: ') ? line.slice(6).trim() : '';
+                    if (!d || d === '[DONE]') continue;
+                    try { const j = JSON.parse(d); if (typeof j.message === 'string') out += j.message; else if (typeof j.content === 'string') out += j.content; } catch (e) {}
+                }
+                if (out.trim()) return { ok: true, text: out.trim(), model };
+            }
+        }
+        return { ok: false, error: 'semua model duck.ai gagal/blok jaringan' };
+    }
+
+    chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+        if (!msg || msg.type !== 'msb_bg_duckai' || !msg.prompt) return false;
+        duckAI(msg.prompt).then((r) => sendResponse(r)).catch(() => sendResponse({ ok: false, error: 'exception' }));
+        return true;
+    });
+
     chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         if (!msg || msg.type !== 'msb_bg_search' || !msg.query) return false;
         search(msg.query).then((r) => {
