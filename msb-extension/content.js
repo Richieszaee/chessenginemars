@@ -1,14 +1,15 @@
 /* ============================================================
-   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v3.0.1
+   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v3.1.0
    Content script world:MAIN. Key diisi lewat POPUP (chrome.storage
-   → bridge.js → postMessage) — berlaku di semua situs.
-   v3.0.1 GOOGLE-ONLY+ (dari log user): fase-1 EVIDENCE peka tanda
-   (regex 'x > 2' ≠ 'x < 2' — dulu normalisasi ngebuang > < jadi
-   soal math selalu seri → ditolak). Query dibersihin dari teks
-   opsi yang nempel ("…adalah jawaban. Ax > 2Bx < 2Cx >…") + huruf
-   opsi + kata "jawaban". Entity HTML (&gt; &lt;) di-decode. Toast
-   "isi key" gak muncul lagi di mode GOOGLE-ONLY. Anti-ngawur:
-   evidence seri → tetap gak dijawab.
+   → bridge.js → postMessage) — berlaku di semua situs (Quizizz/
+   Wayground, Extraordinary CBT, Moodle, Google Forms).
+   v3.1.0 BOLD + IMAGE (permintaan user: "jangan takut ngawur",
+   "image juga"): solver GOOGLE-ONLY dibuat berani — dijawab selama
+   ada bukti; nolak CUMA kalau nol bukti total (dulu margin 2x
+   bikin sering nolak). Tie → jawab opsi teratas. Multi-answer →
+   skor >= 2 masuk. SOAL GAMBAR: opsi gambar ikut (query & skor
+   dari alt/nama-file), soal gambar pakai alt + kata nama file
+   gambar soal; gambar murni tanpa teks/alt → butuh AI vision.
    ============================================================ */
 
 
@@ -509,8 +510,8 @@
 
     /* CACHE VERSIONING: ganti logika jawaban = naikin ini → cache lama auto-dibuang
        (jawaban lama yang salah gak kepake lagi). Harus ikut versi script. */
-    const CACHE_VER = 'msb-v3.0.1';   // 🗑️ prompt MCQ/vision berubah → semua ditanya ulang
-    const SCRIPT_VER = '3.0.1';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
+    const CACHE_VER = 'msb-v3.1.0';   // 🗑️ prompt MCQ/vision berubah → semua ditanya ulang
+    const SCRIPT_VER = '3.1.0';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
 
     /* =========================================================================
        KUOTA / KEY STATE (MODE UNLIMITED)
@@ -1747,15 +1748,21 @@
         const dec = (t) => t.replace(/&gt;/g, '>').replace(/&lt;/g, '<').replace(/&quot;/g, '"').replace(/&#0?39;/g, "'").replace(/&amp;/g, '&');   // 🩹 v3.0.1: &gt; &lt; di DOM situs → decode dulu
         const txt = dec(content.text || '');
         if (CONFIG.MATH_RE.test(txt) && !/himpunan|irisan|gabungan|kulumbuhan|union/i.test(txt)) return null;
-        const opts = (content.options || []).filter(o => o.text && o.text.length >= 2).slice(0, 6);
+        const fileWords = (src) => { try { const f = decodeURIComponent((new URL(src, location.href).pathname.split('/').pop() || '')); return f.replace(/\.[a-z0-9]{2,5}$/i, '').split(/[^a-zA-Z0-9]+/).filter(w => w.length >= 3 && !/^(img|image|images|soal|gambar|photo|foto|download|thumb|thumbnail|media|asset|assets|question|quiz|no|opt|opsi)$/i.test(w)).slice(0, 5); } catch (e) { return []; } };   // 🖼️ v3.1.0: kata bermakna dari nama file gambar
+        let opts = (content.options || []).filter(o => (o.text && o.text.length >= 2) || o.imageSrc).slice(0, 6);   // 🖼️ v3.1.0: opsi GAMBAR ikut (Quizizz/Moodle opsi berupa gambar)
         opts.forEach(o => { o.text = dec(o.text); });
+        opts.forEach(o => { if ((!o.text || o.text.trim().length < 2) && o.imageSrc) { const fw = fileWords(o.imageSrc); if (fw.length) o.text = fw.join(' '); } });   // 🖼️ v3.1.0: opsi gambar tanpa teks → pakai kata dari nama file/alt-nya buat query & skor
         if (opts.length < 2) return null;
         const kept = txt.split('\n').filter(l => !CONFIG.MULTI_HINT.test(l));
         let q0 = (kept.length ? kept.join(' ') : txt).replace(/\.{2,}/g, '').trim();
         for (const o of opts) { const t = o.text.trim(); if (t.length >= 2) q0 = q0.split(t).join(' '); }   // 🩹 v3.0.1: teks opsi yang nempel di teks soal ("…adalah jawaban. Ax > 2Bx < 2…") dibuang dari query
         q0 = q0.replace(/(?:^|\s)[A-Ha-h](?=\s|$)/g, ' ').replace(/\s*(?:jawaban|answer)\s*\.?\s*$/i, ' ').replace(/\s+/g, ' ').trim();   // 🩹 v3.0.1: sisa huruf opsi + kata "jawaban" ikut kebuang
-        const qBase = cleanMoodleNoise(q0).substring(0, 180);   // 🩹 kalau SEMUA baris kefilter ("Pilih semua planet…" 1 baris) → pakai teks asli
-        if (qBase.length < 12) return null;
+        let qBase = cleanMoodleNoise(q0).substring(0, 180);   // 🩹 kalau SEMUA baris kefilter ("Pilih semua planet…" 1 baris) → pakai teks asli
+        if (qBase.length < 12 && (content.images || []).length) {   // 🖼️ v3.1.0: soal gambar — teks pendek/kosong → pakai alt + kata dari nama file gambar soal
+            const imTok = (content.images || []).map(im => (((im.alt || '') + ' ' + fileWords(im.src || '').join(' ')).trim())).filter(Boolean);
+            if (imTok.length) qBase = cleanMoodleNoise(imTok.join(' ')).substring(0, 180);
+        }
+        if (qBase.length < 12) { log('🖼️ [GoogleOnly] soal gambar murni tanpa teks/alt — butuh AI vision (isi key di popup buat soal ini)'); return null; }
         const norm = (s) => s.toLowerCase().replace(/[^a-z0-9\u00C0-\u024F\u4E00-\u9FFF\s]/gi, ' ').replace(/\s+/g, ' ').trim();
         const STOP = new Set('yang dari adalah ada dan atau untuk dengan ini itu merupakan soal dalam oleh pada jika maka karena tidak bukan juga akan telah sudah pernah semua setiap berapakah manakah berikan sebutkan jelaskan disebut sebagai nomor the of and or is are what which for with that this from was were has have'.split(' '));
         const qWords = norm(qBase).split(' ').filter(w => w.length >= 3 && !STOP.has(w));
@@ -1802,13 +1809,14 @@
         const top = sorted[0], second = sorted[1];
         const tS = scores[top.letter] || 0, sS = scores[second ? second.letter : '_'] || 0;
         if (isMulti) {
-            const picks = opts.filter(o => (scores[o.letter] || 0) >= 3).map(o => o.letter);
-            if (!picks.length) { log('🌐 [GoogleOnly] multi: gak ada opsi cukup kuat'); return null; }
+            let picks = opts.filter(o => (scores[o.letter] || 0) >= 2).map(o => o.letter);
+            if (!picks.length) { const bs = opts.slice().sort((x, y) => (scores[y.letter] || 0) - (scores[x.letter] || 0))[0]; if ((scores[bs.letter] || 0) >= 1) picks = [bs.letter]; }   // 🌐 v3.1.0: berani (user: "jangan takut ngawur") — minimal opsi teratas ikut
+            if (!picks.length) { log('🌐 [GoogleOnly] multi: nol bukti di semua opsi'); return null; }
             log('🌐 [GoogleOnly] multi pilih:', picks.join(', ').toUpperCase());
-            return { answer: picks, confidence: 60, model: 'google-only-multi', searches: searchCount };
+            return { answer: picks, confidence: 55, model: 'google-only-multi', searches: searchCount };
         }
-        if (tS < 4 || tS <= sS * 2) { log('🌐 [GoogleOnly] gak yakin (skor ' + tS + ' vs ' + sS + ') — gak dijawab biar gak ngawur'); return null; }
-        const conf = Math.min(88, 55 + Math.round((tS - sS) * 2));
+        if (tS < 2) { log('🌐 [GoogleOnly] nol bukti (skor ' + tS + ' vs ' + sS + ') — gak ada kata soal yang muncul di hasil'); return null; }   // 🌐 v3.1.0: DIBUAT BERANI — dulu margin 2x diwajibkan bikin sering nolak; sekarang jawab selama ada bukti
+        const conf = Math.max(45, Math.min(88, 55 + Math.round((tS - sS) * 2)));
         log('🌐 [GoogleOnly] fase-2 menang:', top.letter.toUpperCase(), '(skor ' + tS + ' vs ' + sS + ', ' + searchCount + ' search)');
         return { answer: top.letter, confidence: conf, model: 'google-only-f2', searches: searchCount };
     }
