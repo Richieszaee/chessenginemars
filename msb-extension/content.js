@@ -1,13 +1,12 @@
 /* ============================================================
-   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v2.8.2
+   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v2.8.3
    Content script world:MAIN. Key diisi lewat POPUP (chrome.storage
    → bridge.js → postMessage) — berlaku di semua situs.
-   v2.8.2 MOODLE SMART: deteksi Moodle UNIVERSAL (path /mod/quiz/,
-   body page-mod-quiz, DOM .que+.qtext — LMS sekolah domain bebas),
-   teks soal diambil .qtext ASLI + sampah UI ("Pertanyaan 1/Belum
-   dijawab/Tandai soal/Pilih satu") dibuang → AI gak baca sampah.
-   Label opsi radio fallback aria + kontainer; radio gak dibuang
-   sembarangan (huruf opsi gak geser).
+   v2.8.3 HIMPUNAN SMART: ekstraksi math SHARED utk soal & OPSI
+   (dulu opsi ber-MathJax kebaca kacau — SVG dihapus dulu → klik
+   salah huruf). MATH_RE + himpunan (∪ ∩ ⊆ {1,2,3}, n(A), irisan/
+   gabungan) → prompt sets + verifikasi silang wajib. Rentang
+   huruf opsi a-e → a-h (soal 6-8 opsi).
    ============================================================ */
 
 
@@ -492,7 +491,7 @@
         MIN_APPLY_SCORE: 60,
         MIN_AI_CONFIDENCE: 40,
         VERIFY_BELOW: 95,              // 👈 confidence di bawah ini → jawaban DIVERIFIKASI ulang sebelum diklik (v2.5.7: 90→95, hampir semua dicek)
-        MATH_RE: /√|²|³|⁴|\^|\\sqrt|\\frac|\\times|\\div|π|∫|persamaan|sederhanakan|bentuk\s+sederhana|hasil\s+dari|hitunglah|tentukan\s+nilai|nilainya|penyelesaian|pangkat|akar|integral|turunan|derivat|diskon|bunga|\d+\s*[\+×÷x*/]\s*\d+/i,  // 🧮 (tanpa minus: rentang tahun 1945-1998 gak boleh salah-picu) v2.8.1: deteksi soal MATH → prompt khusus + verifikasi silang WAJIB
+        MATH_RE: /√|²|³|⁴|\^|\\sqrt|\\frac|\\times|\\div|π|∫|persamaan|sederhanakan|bentuk\s+sederhana|hasil\s+dari|hitunglah|tentukan\s+nilai|nilainya|penyelesaian|pangkat|akar|integral|turunan|derivat|diskon|bunga|\d+\s*[\+×÷x*/]\s*\d+|∪|∩|⊆|⊂|∈|∉|\{\s*\d|himpunan|irisan|gabungan|kulumbuhan|banyak\s+anggota|n\s*\(\s*[A-Z]/i,  // 🧮 v2.8.3 + himpunan (∪ ∩ ⊆ {1,2,3}, n(A), irisan/gabungan) — tanpa minus: rentang tahun 1945-1998 gak boleh salah-picu: rentang tahun 1945-1998 gak boleh salah-picu) v2.8.1: deteksi soal MATH → prompt khusus + verifikasi silang WAJIB
         GEMINI_QUALITY_FIRST: true,    // 🧠 v2.6.0: true = Gemini FLASH PENUH dulu (paling pintar, ~20/hari → auto turun ke flash-lite → Groq). false = hemat (flash-lite dulu)
         AI_MODE: 'groq',               // 🎛️ v2.6.2: DEFAULT 'groq' (Kayak versi lama: Groq dulu) — fallback pinter: Flash → Gemma 27B → lite. Bisa ganti di popup: quality/gemma/fast/groq
 
@@ -505,8 +504,8 @@
 
     /* CACHE VERSIONING: ganti logika jawaban = naikin ini → cache lama auto-dibuang
        (jawaban lama yang salah gak kepake lagi). Harus ikut versi script. */
-    const CACHE_VER = 'msb-v2.8.2';   // 🗑️ prompt MCQ/vision berubah → semua ditanya ulang
-    const SCRIPT_VER = '2.8.2';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
+    const CACHE_VER = 'msb-v2.8.3';   // 🗑️ prompt MCQ/vision berubah → semua ditanya ulang
+    const SCRIPT_VER = '2.8.3';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
 
     /* =========================================================================
        KUOTA / KEY STATE (MODE UNLIMITED)
@@ -582,6 +581,19 @@
     function linMath(n) {
         const lin = (nd) => { if (!nd) return ''; if (nd.nodeType === 3) return nd.nodeValue || ''; if (nd.nodeType !== 1) return ''; const tag = (nd.tagName || '').toLowerCase(); const kids = Array.from(nd.childNodes).map(lin).join(''); if (tag === 'msqrt') return '√(' + kids + ')'; if (tag === 'mfrac') { const ch = Array.from(nd.children || []); return '(' + lin(ch[0]) + ')/(' + lin(ch[1]) + ')'; } if (tag === 'msup') { const ch = Array.from(nd.children || []); return lin(ch[0]) + '^' + lin(ch[1]); } if (tag === 'msub') { const ch = Array.from(nd.children || []); return lin(ch[0]) + '_' + lin(ch[1]); } return kids; };
         return lin(n).replace(/\s+/g, ' ').trim();
+    }
+    /* 🧮 v2.8.3: SHARED — ekstraksi math utk SOAL & OPSI. Dulu cuma teks soal yang diproses;
+       teks opsi malah SVG-nya DIHAPUS dulu (mjx-container = SVG) → opsi ber-math (√, {1,2,3},
+       pecahan) kebaca kacau/kosong → huruf yang diklik salah padahal AI benar. */
+    function replaceMathInClone(clone) {
+        clone.querySelectorAll('mjx-container,.MathJax,.MathJax_Display,.katex').forEach(m => {
+            let tex = m.getAttribute('data-latex') || m.getAttribute('alttext') || '';
+            if (!tex) { const an = m.querySelector('annotation[encoding*="x-tex"]'); if (an) tex = (an.textContent || '').trim(); }
+            if (!tex && m.parentElement) { const sc = m.parentElement.querySelector('script[type*="math/tex"]'); if (sc) tex = (sc.textContent || '').trim(); }
+            if (!tex) { const mm = m.querySelector('mjx-assistive-mml math,.katex-mathml math'); if (mm) tex = linMath(mm); }
+            if (tex) m.parentNode.replaceChild(document.createTextNode(' ' + tex + ' '), m);
+        });
+        clone.querySelectorAll('script[type*="math/tex"]').forEach(sc => { sc.parentNode.replaceChild(document.createTextNode(' ' + (sc.textContent || '') + ' '), sc); });
     }
     function cleanText(s) { return fixMathChars((s || '').replace(/\s+/g, ' ').trim()); }
     /* 🎓 v2.8.2: buang SAMPAH UI Moodle dari teks soal — "Pertanyaan 1", "Belum dijawab",
@@ -672,7 +684,7 @@
             qa('div,span,li,td,a,button', scope).forEach(d => {
                 const t = (d.innerText || '').trim();
                 if (!t || t.length > 120 || d.querySelector('input,select,textarea,iframe')) return;
-                if (/^([a-eA-E]|1?[0-9])[\.\)\:]\s*\S/.test(t) && ![...d.children].some(c => /^([a-eA-E]|1?[0-9])[\.\)\:]/.test((c.innerText || '').trim()))) els.push(d);
+                if (/^([a-hA-H]|1?[0-9])[\.\)\:]\s*\S/.test(t) && ![...d.children].some(c => /^([a-hA-H]|1?[0-9])[\.\)\:]/.test((c.innerText || '').trim()))) els.push(d);
             });
         }
         if (!els.length) {   // 🧩 v2.5.5: opsi polos TANPA huruf — grup sibling seragam 2-6 elemen (pola visual)
@@ -725,17 +737,7 @@
         // 📖 SOAL PANJANG (v2.5.2): ambil TEKS PENUH root dulu (minus opsi/input/icon) —
         //    dulu loop kandidat berhenti di paragraf pertama → AI cuma nerima pembuka doang → ngawur.
         const clone = root.cloneNode(true);
-        // 🧮 v2.8.1: ekstraksi MATH — soal yang dirender MathJax/KaTeX (SVG/span terpisah) kehilangan
-        //    simbol saat dibaca textContent → AI salah baca soal. Container math DIGANTI teks aslinya
-        //    (TeX mentah, atau MathML di-linearize) sebelum dibaca.
-        clone.querySelectorAll('mjx-container,.MathJax,.MathJax_Display,.katex').forEach(m => {
-            let tex = m.getAttribute('data-latex') || m.getAttribute('alttext') || '';
-            if (!tex) { const an = m.querySelector('annotation[encoding*="x-tex"]'); if (an) tex = (an.textContent || '').trim(); }
-            if (!tex && m.parentElement) { const sc = m.parentElement.querySelector('script[type*="math/tex"]'); if (sc) tex = (sc.textContent || '').trim(); }
-            if (!tex) { const mm = m.querySelector('mjx-assistive-mml math,.katex-mathml math'); if (mm) tex = linMath(mm); }
-            if (tex) m.parentNode.replaceChild(document.createTextNode(' ' + tex + ' '), m);
-        });
-        clone.querySelectorAll('script[type*="math/tex"]').forEach(sc => { sc.parentNode.replaceChild(document.createTextNode(' ' + (sc.textContent || '') + ' '), sc); });
+        replaceMathInClone(clone);   // 🧮 v2.8.3: fungsi SHARED — soal & opsi sama-sama diproses
         clone.querySelectorAll('input,select,textarea,button,[class*="option" i],[class*="answer" i],[role="radio"],[role="checkbox"],svg,img,[class*="icon" i],[class*="timer" i],[class*="badge" i]').forEach(n => n.remove());
         // 🎓 v2.8.2: root punya .qtext (struktur Moodle, profil belum kena) → pakai LANGSUNG.
         //    Dulu teks = seluruh .que termasuk "Belum dijawab / Tandai soal / Pilih satu" → AI baca sampah → ngawur.
@@ -759,10 +761,11 @@
         if (!label) { const lb = input.getAttribute && input.getAttribute('aria-labelledby'); if (lb) { const t2 = document.getElementById(lb.split(/\s+/)[0]); if (t2) return (t2.innerText || '').trim().replace(/\s+/g, ' '); } }   // 🎓 v2.8.2
         const ar = input.getAttribute && input.getAttribute('aria-label'); if (ar) return ar.trim();   // 🎓 v2.8.2
         if (!label) label = input.closest('label'); if (!label) label = input.parentElement; if (!label) return '';
-        const clone = label.cloneNode(true); clone.querySelectorAll('input,select,textarea').forEach(n => n.remove());
+        const clone = label.cloneNode(true); replaceMathInClone(clone);   // 🧮 v2.8.3
+        clone.querySelectorAll('input,select,textarea').forEach(n => n.remove());
         const tx = clone.innerText.trim().replace(/\s+/g, ' ');
         if (tx) return tx;
-        try { const cont = input.closest('.r0,.r1,.r2,.r3,.r4,.r5,.r6,li,td,div[class*="option" i],div[class*="answer" i]'); if (cont) { const c2 = cont.cloneNode(true); c2.querySelectorAll('input,select,textarea').forEach(n => n.remove()); const t3 = (c2.innerText || '').trim().replace(/\s+/g, ' '); if (t3) return t3; } } catch (e) {}   // 🎓 v2.8.2: fallback kontainer opsi (.r0/dll) — label kosong bukan akhir dunia
+        try { const cont = input.closest('.r0,.r1,.r2,.r3,.r4,.r5,.r6,li,td,div[class*="option" i],div[class*="answer" i]'); if (cont) { const c2 = cont.cloneNode(true); replaceMathInClone(c2); c2.querySelectorAll('input,select,textarea').forEach(n => n.remove()); const t3 = (c2.innerText || '').trim().replace(/\s+/g, ' '); if (t3) return t3; } } catch (e) {}   // 🎓 v2.8.2: fallback kontainer opsi (.r0/dll) — label kosong bukan akhir dunia
         return '';
     }
     function getOptionText(el, root) {
@@ -770,7 +773,9 @@
         if (el.tagName === 'INPUT') return getLabelText(el, root);
         if (el.tagName === 'SELECT') return (el.selectedOptions[0]?.textContent || el.options[el.selectedIndex]?.textContent || '').trim();
         if (el.tagName === 'TEXTAREA') return el.value;
-        const clone = el.cloneNode(true); clone.querySelectorAll('input,select,textarea,svg,img,[class*="icon" i],[class*="mark" i]').forEach(n => n.remove());
+        const clone = el.cloneNode(true);
+        replaceMathInClone(clone);   // 🧮 v2.8.3: WAJIB sebelum svg dihapus — mjx-container isinya SVG
+        clone.querySelectorAll('input,select,textarea,svg,img,[class*="icon" i],[class*="mark" i]').forEach(n => n.remove());
         return clone.innerText.trim().replace(/\s+/g, ' ');
     }
     function isPlaceholderOption(text) { if (!text) return true; const t = text.trim().toLowerCase(); if (t === '') return true; return /^(choose|pilih|select|--|\.\.\.)/i.test(t); }
@@ -981,13 +986,14 @@
        - parser: cari POLA jawaban (bukan asal baris pertama), buang markdown,
          confidence dari kata "confidence" dulu baru angka
        ========================================================================= */
-    function cleanOptText(s) { return String(s || '').replace(/^\s*([a-eA-E]\s*[\.\)\:\-]|[\(\[]?[a-eA-E][\)\.\]][\s]*)/, '').replace(/^\s*\d{1,2}\s*[\.\)\:]\s*/, '').trim(); }   // buang "a." / "(a)" / "1." di depan label
+    function cleanOptText(s) { return String(s || '').replace(/^\s*([a-hA-H]\s*[\.\)\:\-]|[\(\[]?[a-hA-H][\)\.\]][\s]*)/, '').replace(/^\s*\d{1,2}\s*[\.\)\:]\s*/, '').trim(); }   // buang "a." / "(a)" / "1." di depan label
     function bgImageOf(el) { try { const b = getComputedStyle(el).backgroundImage || ''; const m = b.match(/url\(["']?([^"')]+)["']?\)/); return m ? m[1] : ''; } catch (e) { return ''; } }   // 🖼️ v2.8.0: opsi bergambar via CSS background (gaya Quizizz) — dulu bocor total
     function buildPrompt(content) {
         const t = content.typeInfo; const hasImg = content.images.length > 0;
         let p = `You are an expert exam solver. Answer ACCURATELY based on your knowledge. If truly uncertain, still pick the MOST LIKELY option.\n\n`;
         if (hasImg) p += `⚠️ ${content.images.length} image(s) attached. READ THE IMAGES CAREFULLY first.\n\n`;
-        if (CONFIG.MATH_RE.test(content.text || '')) p += `🧮 MATH PROBLEM — work through it STEP BY STEP before answering:\n- Radicals: √a·√b = √(ab). Simplify by extracting perfect squares (example: 3√2 × √6 = 3√12 = 3·2√3 = 6√3 — the radical STAYS, never drop it at the end).\n- Follow the order of operations. Handle exponents, fractions, and negative signs carefully.\n- After computing, compare your result with EVERY option's value. If asked for "bentuk sederhana" (simplest form), pick the fully simplified option.\n\n`;
+        if (CONFIG.MATH_RE.test(content.text || '')) p += `🧮 MATH PROBLEM — work through it STEP BY STEP before answering:\n- Radicals: √a·√b = √(ab). Simplify by extracting perfect squares (example: 3√2 × √6 = 3√12 = 3·2√3 = 6√3 — the radical STAYS, never drop it at the end).\n- Follow the order of operations. Handle exponents, fractions, and negative signs carefully.\n- SETS (∪ ∩ ⊆ {…}): ∩ = intersection = elements in BOTH sets only; ∪ = union = ALL elements from both, NO duplicates; check inclusion/element membership carefully. Compare the resulting set against EVERY option EXACTLY (same elements, same order/format).
+- After computing, compare your result with EVERY option's value. If asked for "bentuk sederhana" (simplest form), pick the fully simplified option.\n\n`;
         p += `=== QUESTION TEXT ===\n${content.text || '(no text — see image)'}\n`;
         p += `\n=== TIPS ===\n- Read ALL options first, eliminate the obviously wrong ones.\n- If the question contains "NOT", "kecuali", "except", "yang BUKAN", "salah" → choose the option that does NOT fit.\n- Beware of options that are true statements but do NOT answer the question.\n- Multiple choice: your answer letter MUST correspond to exactly ONE listed option. Re-check the mapping before answering.\n- Images are sent SEPARATELY at high resolution, each labeled: "Gambar soal #N" = question image, "GAMBAR OPSI X" = option image. Look at EVERY image completely before answering.
 - Read ALL text, numbers, axis labels, units, legends, map keys, and table cells in every image — zoom mentally into small labels and handwriting.
@@ -1032,16 +1038,16 @@
         let answer = '', confidence = 50, reasoning = '';
         const lines = t.split('\n').map(l => l.trim()).filter(l => l); if (!lines.length) return { error: 'empty' };
         const ansPrefixRe = /^(?:final\s*answer|answer|jawaban|jawab|the answer is|pilihan|option|opsi)\s*[:\-]?\s*/i;
-        const optLineRe = /^([a-eA-E])\s*[\.\)\:\-]\s*\S+/;
+        const optLineRe = /^([a-hA-H])\s*[\.\)\:\-]\s*\S+/;
         // 1) baris yang eksplisit bilang "answer/jawaban: ..."
         for (const l of lines.slice(0, 10)) { if (ansPrefixRe.test(l)) { answer = l.replace(ansPrefixRe, '').trim(); break; } }
         // 2) baris pertama yang berpola opsi "b. teks" / "c) teks" (ABAIKAN baris pembuka obrolan)
         if (!answer) { for (const l of lines.slice(0, 10)) { if (optLineRe.test(l)) { answer = l; break; } } }
         // 3) baris pertama yang cuma huruf ("b")
-        if (!answer) { for (const l of lines.slice(0, 6)) { if (/^[a-eA-E]$/.test(l)) { answer = l; break; } } }
+        if (!answer) { for (const l of lines.slice(0, 6)) { if (/^[a-hA-H]$/.test(l)) { answer = l; break; } } }
         // 4) fallback: baris pertama apa adanya
         if (!answer) answer = lines[0];
-        answer = answer.replace(ansPrefixRe, '').replace(/^(?:\*\*|__)?\s*([a-eA-E])\s*[\.\)\:\-]\s*/, '$1. ').replace(/^["'`]+|["'`]+$/g, '').trim();
+        answer = answer.replace(ansPrefixRe, '').replace(/^(?:\*\*|__)?\s*([a-hA-H])\s*[\.\)\:\-]\s*/, '$1. ').replace(/^["'`]+|["'`]+$/g, '').trim();
         // confidence: cari kata "confidence" dulu; kalau gak ada, angka 0-100 di baris ke-2/3 (hindari tahun/angka teks)
         for (const l of lines.slice(0, 8)) { const mc = l.match(/confidence\s*[:\-]?\s*(\d{1,3})/i); if (mc) { confidence = Math.min(100, parseInt(mc[1])); break; } }
         if (confidence === 50) { for (let i = 1; i < Math.min(lines.length, 4); i++) { const m = lines[i].match(/^(\d{1,3})\s*%?$/); if (m && parseInt(m[1]) <= 100) { confidence = parseInt(m[1]); break; } } }
@@ -1478,18 +1484,18 @@
         if (!answer) return false; const clean = String(answer).trim(); const opts = typeInfo.options || [];
         try {
             if (typeInfo.type === 'checkbox' || typeInfo.multi) {
-                let letters = ((clean.split('\n')[0] || '').match(/[a-eA-E](?=[.\)\,\s]|$)/g) || []).map(l => l.toLowerCase()); if (!letters.length) letters = (clean.match(/[a-eA-E](?=[.\)\,\s]|$)/g) || []).map(l => l.toLowerCase());   // 🩹 v2.7.6: huruf dari BARIS 1 (jawaban) doang — penjelasan ("Because a benar") gak nyemprot opsi lain; baris 1 kosong → baru seluruh teks
+                let letters = ((clean.split('\n')[0] || '').match(/[a-hA-H](?=[.\)\,\s]|$)/g) || []).map(l => l.toLowerCase()); if (!letters.length) letters = (clean.match(/[a-hA-H](?=[.\)\,\s]|$)/g) || []).map(l => l.toLowerCase());   // 🩹 v2.7.6: huruf dari BARIS 1 (jawaban) doang — penjelasan ("Because a benar") gak nyemprot opsi lain; baris 1 kosong → baru seluruh teks
                 const targets = [...new Set(letters)]; const cleanText = clean.toLowerCase(); let clicked = 0;
-                opts.forEach(o => { const byLetter = targets.includes(o.letter.toLowerCase()); const ct = (o.text || '').toLowerCase(); const byText = ct && (cleanText.includes(ct) || ct.includes(cleanText.replace(/^[a-e][\.\)]\s*/i, ''))); if (byLetter || byText) { clickOption(o); clicked++; } });
+                opts.forEach(o => { const byLetter = targets.includes(o.letter.toLowerCase()); const ct = (o.text || '').toLowerCase(); const byText = ct && (cleanText.includes(ct) || ct.includes(cleanText.replace(/^[a-h][\.\)]\s*/i, ''))); if (byLetter || byText) { clickOption(o); clicked++; } });
                 return clicked > 0;
             }
             if (typeInfo.type === 'select') return setNativeSelect(typeInfo.selectEl, clean);
             if (typeInfo.type === 'radio' || typeInfo.type === 'div' || typeInfo.type === 'unknown') {
                 // 🐛 v2.7.5: soal MULTI-JAWaban (multi=true) → klik SEMUA huruf yang disebut AI,
                 //    bukan cuma yang pertama! (kasus 14/20: benar = A+B+C tapi cuma 1 keklik)
-                const letterMatch = clean.match(/^([a-eA-E])([\.\)\:\s]|$)/); const targetLetter = letterMatch ? letterMatch[1].toLowerCase() : null; const cleanText = clean.toLowerCase().replace(/^[a-e][\.\)]\s*/i, '').trim();
+                const letterMatch = clean.match(/^([a-hA-H])([\.\)\:\s]|$)/); const targetLetter = letterMatch ? letterMatch[1].toLowerCase() : null; const cleanText = clean.toLowerCase().replace(/^[a-h][\.\)]\s*/i, '').trim();
                 if (typeInfo.multi) {
-                    let letters = ((clean.split('\n')[0] || '').match(/[a-eA-E](?=[.\)\,\s]|$)/g) || []).map(l => l.toLowerCase()); if (!letters.length) letters = (clean.match(/[a-eA-E](?=[.\)\,\s]|$)/g) || []).map(l => l.toLowerCase());   // 🩹 v2.7.6: baris 1 dulu (huruf jawaban) → penjelasan gak nyemprot
+                    let letters = ((clean.split('\n')[0] || '').match(/[a-hA-H](?=[.\)\,\s]|$)/g) || []).map(l => l.toLowerCase()); if (!letters.length) letters = (clean.match(/[a-hA-H](?=[.\)\,\s]|$)/g) || []).map(l => l.toLowerCase());   // 🩹 v2.7.6: baris 1 dulu (huruf jawaban) → penjelasan gak nyemprot
                     const valid = new Set(opts.map(o => o.letter.toLowerCase()));
                     const uniqLetters = [...new Set(letters)].filter(l => valid.has(l)).slice(0, opts.length);   // 🩹 v2.7.6: buang huruf gak ada di opsi + cap jumlah
                     if (uniqLetters.length > 1) {
