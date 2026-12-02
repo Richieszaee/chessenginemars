@@ -1,20 +1,27 @@
 /* ============================================================
-   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v3.2.10
+   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v3.3.0
    Content script world:MAIN. Key diisi lewat POPUP (chrome.storage
    → bridge.js → postMessage) — berlaku di semua situs (Quizizz/
    Wayground, Extraordinary CBT, Moodle, Google Forms).
-   v3.2.10 POLLINATIONS LOW-TRUST (dari user: "pollinations cepet
-   tapi ngasal"): lane anonymous gratisnya cuma 1 model KECIL
-   (gpt-oss-20b — keluarga yang sama yg di-BAN dari Groq sejak
-   v2.6.5 karena hal yg sama) → cepet memang, ngasal juga iya.
-   Model gak bisa ditukar (cuma itu yg gratis) → dijinakkan:
-   1. 🟢 Jawaban Pollinations = LOW-TRUST: confidence di-cap 55.
-   2. 🟢 Ensemble: search dgn bukti secuil (skor >=2 & unggul)
-      LANGSUNG menang atas jawaban low-trust (dulu butuh skor >=6
-      2x lipat) → makin banyak keputusan dari bukti search.
-   3. Duck.ai (GPT-6 Luna dkk) & LLM7 tetap FULL-TRUST.
-   Test 63/63 PASS (T23 baru: low-trust kalah dgn bukti secuil).
-   Fitur v3.1.1–v3.2.9 (incl. GEMINI-FIRST, FREE-POOL) utuh.
+   v3.3.0 🔓 BYPASS-PAGE (permintaan user: "bypass aja, mendingan
+   langsung tau jawabannya daripada pake AI") — TANPA AI, TANPA
+   search, jawaban dibongkar dari halamannya sendiri:
+   1. 🔓 scanPageLeak: penanda "benar" yang bocor di attempt
+      (marker .correct CBT lupa dimatikan, feedback immediate,
+      hint guru .correctanswer) → dicocokkan ke opsi → wajib TEPAT
+      1 → jawab instan conf 96.
+   2. ⛏️ harvestReview: halaman REVIEW Moodle (.rightanswer) →
+      jawaban benar di-PANEN ke DB bersama (blob) → attempt
+      BERIKUTNYA soal yang sama dijawab INSTAN 100% benar dari
+      cache. MC + cloze/matching + jodohkan didukung.
+      msb.harvest() manual; otomatis saat bola ▶ diklik di halaman
+      review/summary.
+   3. Jawaban bypass di-cache (msb-page-leak/msb-harvest).
+   Catatan jujur: Moodle modern jarang bocor di attempt — vektor
+   utama = halaman REVIEW (attempt #1 panen, attempt #2 instan
+   benar) + quiz immediate-feedback/CBT bocor.
+   Test 69/69 PASS (bypass 6: leak class/feedback/guard/harvest
+   MC/cloze/run-review). Fitur v3.1.1–v3.2.10 utuh.
    ============================================================ */
 
 
@@ -517,7 +524,7 @@
     /* CACHE VERSIONING: ganti logika jawaban = naikin ini → cache lama auto-dibuang
        (jawaban lama yang salah gak kepake lagi). Harus ikut versi script. */
     const CACHE_VER = 'msb-v3.2.6';   // 🗑️ v3.2.6: mesin keyless GANTI TOTAL (roster duck.ai 2026 + Pollinations) → jawaban era lama (disimpan dgn conf tinggi tapi SALAH) dibuang semua — dulu 'jawabannya tetep salah' karena jawaban salah lama terus diputar ulang dari cache
-    const SCRIPT_VER = '3.2.10';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
+    const SCRIPT_VER = '3.3.0';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
 
     /* =========================================================================
        KUOTA / KEY STATE (MODE UNLIMITED)
@@ -2133,6 +2140,83 @@ return dataUrl;
         return rSearch;
     }
 
+    /* =========================================================================
+       🔓 BYPASS-PAGE (v3.3.0) — jawaban dibongkar LANGSUNG dari halaman (TANPA AI):
+       1. scanPageLeak: penanda "benar" yang bocor di attempt (feedback immediate,
+          marker .correct CBT, hint guru) → dicocokkan ke opsi → wajib TEPAT 1.
+       2. harvestReview: halaman REVIEW Moodle (.rightanswer) → jawaban benar
+          di-PANEN ke database (blob, bisa berbagi antar perangkat) → attempt
+          BERIKUTNYA soal yang sama dijawab INSTAN 100% benar dari cache.
+       ========================================================================= */
+    function scanPageLeak(root, content) {
+        if (!content || !content.typeInfo || !content.options || content.options.length < 2) return null;
+        const nrm = (t) => String(t || '').toLowerCase().replace(/\s+/g, ' ').trim();
+        const opts = content.options;
+        // A) penanda correct MENEMPEL pada elemen opsi (CBT bocor: class correct/right di baris opsi)
+        const MARKED = '[class*="correct"], [class*="right-answer"], [class*="rightanswer"], [data-correct]';
+        const markedEls = Array.from(root.querySelectorAll(MARKED));
+        for (const o of opts) {
+            const el = o.el || o.input;
+            if (!el) continue;
+            const hit = markedEls.some((m) => m === el || (m.contains && m.contains(el)) || (el.contains && el.contains(m)));
+            if (hit) { log('🔓 [Bypass] penanda correct menempel di opsi', o.letter.toUpperCase(), '(class bocor) → jawab TANPA AI'); return { answer: o.letter, confidence: 96, model: 'msb-page-leak' }; }
+        }
+        // B) node teks penanda jawaban benar (feedback/hint) → strip prefix → cocokkan ke opsi
+        const nodes = Array.from(root.querySelectorAll('.correctanswer, .rightanswer, .correctanswerfull, [class*="rightanswer"], [class*="correct-answer"]'));
+        const texts = [];
+        nodes.forEach((n) => { const t = String(n.innerText !== undefined ? n.innerText : (n.textContent || '')).trim(); if (t && t.length > 2 && t.length < 400) texts.push(t); });
+        for (const raw of texts) {
+            let t = raw.replace(/jawaban\s*(yang\s*)?benar|kunci\s*jawaban|correct\s*answer(ing)?|the\s*correct\s*answer\s*is|right\s*answer|jawaban\s*benar\s*adalah\s*/ig, '').replace(/^[;:.\-\s]+|[;:.\-\s]+$/g, '').trim();
+            if (!t) continue;
+            const lm = t.match(/^([a-hA-H])[\.\)\:\s]\s*(.+)$/);
+            if (lm) { const L = lm[1].toLowerCase(); if (opts.some((o) => o.letter === L)) { log('🔓 [Bypass] feedback bocor: huruf', L.toUpperCase(), 'dari "' + raw.substring(0, 50) + '" → jawab TANPA AI'); return { answer: L, confidence: 96, model: 'msb-page-leak' }; } }
+            const matches = opts.filter((o) => { const ot = nrm(o.text); return ot && ot.length >= 3 && (ot === nrm(t) || (nrm(t).includes(ot) && ot.length / nrm(t).length > 0.4)); });
+            if (matches.length === 1) { log('🔓 [Bypass] feedback bocor: "' + t.substring(0, 50) + '" = opsi', matches[0].letter.toUpperCase(), '→ jawab TANPA AI'); return { answer: matches[0].letter, confidence: 96, model: 'msb-page-leak' }; }
+        }
+        return null;
+    }
+    function reviewAnswerText(qEl) {
+        const n = qEl.querySelector('.rightanswer, .correctanswer, .correctanswerfull');
+        return n ? String(n.innerText !== undefined ? n.innerText : (n.textContent || '')).trim() : '';
+    }
+    async function harvestReview() {
+        const rows = Array.from(document.querySelectorAll('.que, [id^="question-"]'));
+        const nrm = (t) => String(t || '').toLowerCase().replace(/\s+/g, ' ').replace(/[^a-z0-9\s]/gi, '').trim();
+        const out = [];
+        for (const qEl of rows) {
+            const qt = qEl.querySelector('.qtext');
+            const qText = String((qt ? (qt.innerText !== undefined ? qt.innerText : qt.textContent) : qEl.innerText) || '').replace(/\s+/g, ' ').trim();
+            if (qText.length < 12) continue;
+            const hash = hashQ(qText);
+            let answer = null;
+            const raw = reviewAnswerText(qEl);
+            const selects = Array.from(qEl.querySelectorAll('select')).filter((sl) => Array.from(sl.options).some((o) => o.textContent.trim() && !isPlaceholderOption(o.textContent)));
+            if (selects.length >= 1 && raw) {   // cloze/matching review → parse "1: x 2: y"
+                const parts = {}; const one = raw.replace(/jawaban\s*(yang\s*)?benar\s*:|correct\s*answer\s*:|right\s*answer\s*:/ig, ' ').replace(/,?\s*confidence\s*[:\-]\s*\d{0,3}\s*%?/gi, '');
+                const re2 = /(\d+)\s*[:.)]\s*([^0-9\n]+?)(?=\s*\d+\s*[:.)]|$)/g; let m; while ((m = re2.exec(one))) { const v = m[2].trim().replace(/^["'`]+|["'`]+$/g, '').trim(); if (v) parts[parseInt(m[1], 10)] = v; }
+                if (Object.keys(parts).length) answer = Array.from({ length: Math.max.apply(null, Object.keys(parts).map(Number)) }, (_, k) => (k + 1) + ': ' + (parts[k + 1] || '')).join('\n');
+            }
+            if (!answer && raw) {   // MC review → strip prefix → cocokkan ke label opsi
+                let t = raw.replace(/jawaban\s*(yang\s*)?benar|kunci\s*jawaban|correct\s*answer(ing)?|the\s*correct\s*answer\s*is|right\s*answer|jawaban\s*benar\s*adalah\s*/ig, '').replace(/^[;:.\-\s]+|[;:.\-\s]+$/g, '').trim();
+                const lm = t.match(/^([a-hA-H])[\.\)\:\s]\s*(.+)$/);
+                const inputs = Array.from(qEl.querySelectorAll('input[type="radio"], input[type="checkbox"]'));
+                let letters = inputs.map((inp) => getLabelText(inp, qEl).trim()).filter(Boolean);
+                if (!letters.length) letters = Array.from(qEl.querySelectorAll('.answer label')).map((lb) => String(lb.innerText !== undefined ? lb.innerText : lb.textContent || '').replace(/\s+/g, ' ').replace(/^\s*[a-hA-H][.)]\s*/, '').trim()).filter(Boolean);
+                const nt = nrm(t);
+                let idx = letters.findIndex((lt) => nrm(lt) === nt);
+                if (idx < 0 && lm) idx = lm[1].toLowerCase().charCodeAt(0) - 97;
+                if (idx < 0) idx = letters.findIndex((lt) => { const ln = nrm(lt); return ln && ln.length >= 3 && (nt.includes(ln) && ln.length / nt.length > 0.4); });
+                if (idx >= 0 && idx < 8) answer = String.fromCharCode(97 + idx);
+            }
+            if (answer) {
+                out.push({ hash, answer, text: qText.substring(0, 200) });
+                state.database[hash] = { answer, votes: 1, source: 'msb-harvest', confidence: 99, type: selects.length >= 1 ? 'cloze' : 'radio', model: 'msb-harvest', text: qText.substring(0, 200), updatedAt: Date.now() };   // ⛏️ jawaban BENAR dari review — dibenerin di attempt berikutnya
+            }
+        }
+        if (out.length && state.blobId) { const merged = { ...state.database, __ver: CACHE_VER }; if (await writeDB(state.blobId, merged)) log('📥 [Harvest] ' + out.length + ' jawaban tersimpan ke DB bersama'); }
+        return out;
+    }
+
     async function runAll() {
         if (state.busy) { toast('Proses...', 1000); return; }
         const qs = detectQuestions(); if (!qs.length) {
@@ -2150,12 +2234,26 @@ return dataUrl;
         log('=== MULAI v' + SCRIPT_VER + ' ===  Total soal:', qs.length, '| backend:', (CONFIG.AI_BACKEND === 'google' || noKey) ? '🌐 NO-KEY SMART (DuckAI gratis + search)' : CONFIG.AI_BACKEND, '| gemini keys:', geminiKeys().length, `(hidup: ${liveGeminiKeys().live.length})`, '| groq:', CONFIG.GROQ_API_KEY ? 'ADA' : 'kosong', '| openrouter:', CONFIG.OPENROUTER_API_KEY ? 'ada' : 'kosong', '| local:', localAIReady());
         if (CONFIG.GEMINI_API_KEY) await getGeminiModelCandidates();
         state.database = await readDB(state.blobId);
+        const reviewMode = /\/mod\/quiz\/(review|summary)\.php/.test(location.href) || (!!document.querySelector('.que .rightanswer, .que .correctanswer') && !document.querySelector('.que input[type="radio"]:not([disabled]), .que input[type="checkbox"]:not([disabled]), .que select:not([disabled])'));   // 🔓 v3.3.0: halaman review (jawaban benar keliatan) → PANEN, bukan jawab
+        if (reviewMode) {
+            const hv = await harvestReview();
+            log('📥 [Harvest] review terdeteksi — ' + hv.length + ' jawaban benar di-panen ke DB' + (hv.length ? ' → attempt berikutnya soal yang sama dijawab INSTAN 100% benar (🔓 bypass, tanpa AI)' : ''));
+            toast(hv.length ? ('📥 ' + hv.length + ' jawaban benar di-panen — attempt berikutnya instan benar') : '📥 review terdeteksi, tapi gak ada jawaban yang kebaca', 4000);
+            return;
+        }
         for (let i = 0; i < qs.length; i++) {
         const root = qs[i].root; const content = extractQuestionContent(qs[i]); const hash = content.text ? hashQ(content.text) : null; const hasImg = content.images.length > 0;
             log(`[${i + 1}/${qs.length}] Tipe: ${content.typeInfo.type} | Options: ${content.options.length} | Imgs: ${content.images.length}`);
             if (content.typeInfo.type === 'unknown') { const cd = root.querySelectorAll('[role="combobox"],[role="listbox"],[class*="select2"],[class*="chosen"],[data-toggle="dropdown"]').length; log('✗ [' + (i + 1) + '] tipe unknown' + (cd ? ' — ' + cd + ' custom dropdown (select2/combobox) ketemu: kirim 🩺 Diag ke dev' : ' — kirim 🩺 Diag ke dev')); state.lastSummary.push('[' + (i + 1) + '] ' + content.typeInfo.type + ' → ✗ TIDAK KEDETECT (kirim Diag)'); addMark(root, 'fail'); fail++; continue; }   // ⏱ v3.2.4: diagnosable
             if (hash && state.database[hash]) { const d = state.database[hash]; if (applyAnswer(root, d.answer, content.typeInfo)) { addMark(root, 'ok'); ok++; log('💾 [' + (i + 1) + '/' + qs.length + '] dari cache →', String(d.answer).toUpperCase()); state.lastSummary.push('[' + (i + 1) + '] ' + content.typeInfo.type + ' → 💾 cache: ' + String(d.answer).substring(0, 30)); continue; }
                 log('⚠️ [' + (i + 1) + '/' + qs.length + '] jawaban cache gak bisa diterapkan (opsi berubah?) → jawab ulang'); delete state.database[hash]; }   // 🩹 v3.1.1: dulu instant fail tanpa retry — sekarang fall-through ke solver
+            const leak = scanPageLeak(root, content);   // 🔓 v3.3.0 BYPASS: penanda bocor di halaman → jawab TANPA AI, TANPA search
+            if (leak && leak.answer && applyAnswer(root, leak.answer, content.typeInfo)) {
+                addMark(root, 'ok'); ok++;
+                state.lastSummary.push('[' + (i + 1) + '] ' + content.typeInfo.type + ' → 🔓 BOCOR HALAMAN: ' + String(leak.answer).replace(/\n/g, ' | ').substring(0, 30) + ' (msb-page-leak, conf 96)');
+                if (hash && CONFIG.AUTO_SAVE_AI) newAI[hash] = { answer: leak.answer, votes: 1, source: 'msb-page-leak', confidence: 96, type: content.typeInfo.type, model: 'msb-page-leak', text: content.text.substring(0, 200), updatedAt: Date.now() };
+                continue;
+            }
             const goOnly = CONFIG.AI_BACKEND === 'google' || noKey;   // 🌐 v3.0.0: GOOGLE-ONLY — jawab langsung dari hasil Google Search (tanpa api key)
             const t0Q = Date.now();
             let result = goOnly ? await solveBySearch(content) : null;
@@ -2176,7 +2274,7 @@ return dataUrl;
                 const conf = result.confidence || 50; const lowConf = conf < CONFIG.MIN_AI_CONFIDENCE;
                 if (applyAnswer(root, result.answer, content.typeInfo)) { if (lowConf) { addMark(root, 'warn'); warn++; } else { addMark(root, hasImg ? 'img' : 'ok'); if (hasImg) imgOK++; else ok++; } }
                 else { addMark(root, 'fail'); fail++; }
-                if (CONFIG.AUTO_SAVE_AI && hash && !lowConf && /gemini|groq|pollinations|duckai|cerebras|github|openrouter|local/i.test(String(result.model || ''))) { newAI[hash] = { answer: result.answer, votes: 1, source: result.model || 'gemini', confidence: conf, type: content.typeInfo.type, model: result.model, text: content.text.substring(0, 200), updatedAt: Date.now() }; }   // 🗑️ v3.2.6: hanya jawaban AI/ensemble yang di-cache — search-only (google-only-f1/f2) gak dipercaya buat diputer ulang (sumber 'jawabannya tetep salah')
+                if (CONFIG.AUTO_SAVE_AI && hash && !lowConf && /gemini|groq|pollinations|duckai|cerebras|github|openrouter|local|msb-page-leak|msb-harvest/i.test(String(result.model || ''))) { newAI[hash] = { answer: result.answer, votes: 1, source: result.model || 'gemini', confidence: conf, type: content.typeInfo.type, model: result.model, text: content.text.substring(0, 200), updatedAt: Date.now() }; }   // 🗑️ v3.2.6: hanya jawaban AI/ensemble yang di-cache — search-only (google-only-f1/f2) gak dipercaya buat diputer ulang (sumber 'jawabannya tetep salah')
             } else { addMark(root, 'fail'); fail++; }
             state.lastSummary.push('[' + (i + 1) + '] ' + content.typeInfo.type + (hasImg ? ' 🖼' : '') + ' → ' + (result && result.answer ? String(result.answer).replace(/\n/g, ' | ').substring(0, 40) : '✗ GAGAL') + ' (' + ((result && result.model) || '?') + ', conf ' + ((result && result.confidence) || '-') + ')' + (result && (result.confidence || 0) < 40 ? ' ⚠' : ''));   // 🩺 v3.2.6: riwayat jawaban per soal → Diag nunjukin SALAHNYA dari siapa
             if (i < qs.length - 1) await sleep(600);   // 🩹 v2.5.3: jeda antar soal — SPA butuh re-render, klik kilat bikin crash
@@ -2212,7 +2310,7 @@ return dataUrl;
     //   msb.useOpenRouter('key') / msb.usePollinations() / msb.useLocal() / msb.models()
     //   msb.testGemini() / msb.testGroq() / msb.testCerebras() / msb.testGithub() / msb.testPollinations() / msb.testLocal()
     window.msb = {
-        run: runAll, undo: undoAll, clearMarks: clearMarksOnly, toggle: toggleBall,
+        run: runAll, undo: undoAll, clearMarks: clearMarksOnly, toggle: toggleBall, harvest: harvestReview,
         useMode: (m) => {   // 🎛️ v2.6.1: pilih AI dari console — msb.useMode('quality'|'gemma'|'fast'|'groq')
             if (!['quality', 'gemma', 'fast', 'groq'].includes(m)) return 'mode gak dikenal: ' + m + ' (pilihan: quality/gemma/fast/groq)';
             CONFIG.AI_MODE = m; geminiModelCache = null; try { localStorage.setItem('msb_ai_mode', m); } catch (e) {}
@@ -2347,6 +2445,7 @@ return dataUrl;
                 'profile situs: ' + (siteM ? (SITES['smaialazhar33.sch.id'] === siteM ? 'smaialazhar33' : 'match') : 'TIDAK match'),
                 'backend: ' + CONFIG.AI_BACKEND + ' | busy: ' + state.busy + ' | duck.ai cooldown: ' + (Date.now() < duckCoolUntil ? 'AKTIF s/d ' + new Date(duckCoolUntil).toISOString().substring(11, 16) + ' UTC' : 'tidak'),
                 'marks di halaman: ' + document.querySelectorAll('.msb-mark').length + ' (ok:' + document.querySelectorAll('.msb-mark.ok').length + ' fail:' + document.querySelectorAll('.msb-mark.fail').length + ' warn:' + document.querySelectorAll('.msb-mark.warn').length + ')',
+                '🔓 bypass: node rightanswer/correctanswer = ' + document.querySelectorAll('.que .rightanswer, .que .correctanswer').length + ' | halaman review: ' + (/\/mod\/quiz\/(review|summary)\.php/.test(location.href) ? 'YA (klik bola ▶ buat PANEN jawaban)' : 'bukan') + ' | DB: ' + Object.keys(state.database || {}).filter((k) => k[0] !== '_').length + ' jawaban',
                 '.que: ' + document.querySelectorAll('.que').length + ' | [id^=question-]: ' + document.querySelectorAll('[id^="question-"]').length,
                 '.qtext: ' + document.querySelectorAll('.qtext').length + ' | input radio/checkbox: ' + document.querySelectorAll('input[type=radio],input[type=checkbox]').length,
                 'label opsi: ' + document.querySelectorAll('label').length + ' | iframe: ' + window.frames.length + ' (top: ' + (window === window.top) + ')',
