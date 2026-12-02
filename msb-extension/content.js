@@ -1,23 +1,21 @@
 /* ============================================================
-   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v3.2.5
+   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v3.2.6
    Content script world:MAIN. Key diisi lewat POPUP (chrome.storage
    → bridge.js → postMessage) — berlaku di semua situs (Quizizz/
    Wayground, Extraordinary CBT, Moodle, Google Forms).
-   v3.2.5 FREE-AI 2026 (dari user: "pake key lama, tanpa key
-   ngawur, ganti AI browser selain duck — cari!"):
-   1. 🤖 Riset: DUCK.AI GANTI ROSTER — model lama kita (Llama-3.3-
-      70B, Mistral-24B-2501, gpt-4o-mini) SUDAH MATI → request
-      gagal terus = keyless tinggal search = 'ngawur'. Roster baru
-      (dicek Nov 2026): gpt-6-luna, claude-haiku-5-5, gpt-5.4-mini,
-      tinfoil/gpt-oss-120b, mistral-small-2603, tinfoil/gemma4-31b.
-   2. 🟢 Pollinations (text.pollinations.ai) hidup lagi buat tier
-      free 2026 → AI GRATIS #2 tanpa key: kalau duck gagal/cooldown
-      → Pollinations nyambung (ensemble tetap jalan). 402 kini per-
-      MODEL (dulu sekali 402 = seluruh Pollinations mati seharian).
-   3. ⏱️ (v3.2.4) Groq/Cerebras = text-only 2026 → soal gambar
-      skip instan + fallback ⚠; blob timeout 3.5s; kelambanan
-      terukur (🐢 + total SELESAI). → key = CEPAT buat soal teks.
-   Test 61/61 PASS. Fitur v3.1.1–v3.2.4 tetap utuh.
+   v3.2.6 CACHE DETOX (dari user: "kok jawabannya tetep salah?"):
+   1. 🗑️ CACHE_VER 'msb-v3.1.1' → 'msb-v3.2.6' — jawaban yang
+      di-cache era mesin lama (duck.ai mati / search ngawur, tapi
+      conf tinggi) dulu DIPUTER ULANG TERUS tiap run walau mesin
+      udah diperbaiki → sekarang dibuang semua, ditanya ulang.
+   2. 🗑️ HANYA jawaban AI/ensemble yang di-cache mulai sekarang
+      (gemini/groq/pollinations/duckai/dll) — jawaban search-only
+      & heuristik ⚠ GAK di-cache lagi (biar salahnya gak nempel).
+   3. 🩺 Diag kini NAMPILIN RIWAYAT run terakhir: per soal —
+      jawaban apa, dari siapa (duckai/pollinations/search/cache/
+      heuristik), confidence berapa → salahnya keidentifikasi
+      tanpa console. Paste hasil Diag ke dev = ketahuan semuanya.
+   Test 61/61 PASS. Fitur v3.1.1–v3.2.5 tetap utuh.
    ============================================================ */
 
 
@@ -519,8 +517,8 @@
 
     /* CACHE VERSIONING: ganti logika jawaban = naikin ini → cache lama auto-dibuang
        (jawaban lama yang salah gak kepake lagi). Harus ikut versi script. */
-    const CACHE_VER = 'msb-v3.1.1';   // 🗑️ prompt MCQ/vision berubah → semua ditanya ulang
-    const SCRIPT_VER = '3.2.5';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
+    const CACHE_VER = 'msb-v3.2.6';   // 🗑️ v3.2.6: mesin keyless GANTI TOTAL (roster duck.ai 2026 + Pollinations) → jawaban era lama (disimpan dgn conf tinggi tapi SALAH) dibuang semua — dulu 'jawabannya tetep salah' karena jawaban salah lama terus diputar ulang dari cache
+    const SCRIPT_VER = '3.2.6';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
 
     /* =========================================================================
        KUOTA / KEY STATE (MODE UNLIMITED)
@@ -2108,15 +2106,15 @@ return dataUrl;
         let ok = 0, fail = 0, warn = 0, imgOK = 0; const newAI = {};   // 🩹 v2.9.1: DI LUAR try — dulu di dalam try → setelah finally `ok is not defined` (error tiap selesai run)
         const noKey = !CONFIG.GROQ_API_KEY && !geminiKeys().length && !CONFIG.OPENROUTER_API_KEY && !CONFIG.CEREBRAS_API_KEY && !CONFIG.GITHUB_TOKEN && !localAIReady();   // 🌐 v3.0.0: gak ada key sama sekali → mode GOOGLE-ONLY
         try {
-        const t0All = Date.now();
+        const t0All = Date.now(); state.lastSummary = [];
         log('=== MULAI v' + SCRIPT_VER + ' ===  Total soal:', qs.length, '| backend:', (CONFIG.AI_BACKEND === 'google' || noKey) ? '🌐 NO-KEY SMART (DuckAI gratis + search)' : CONFIG.AI_BACKEND, '| gemini keys:', geminiKeys().length, `(hidup: ${liveGeminiKeys().live.length})`, '| groq:', CONFIG.GROQ_API_KEY ? 'ADA' : 'kosong', '| openrouter:', CONFIG.OPENROUTER_API_KEY ? 'ada' : 'kosong', '| local:', localAIReady());
         if (CONFIG.GEMINI_API_KEY) await getGeminiModelCandidates();
         state.database = await readDB(state.blobId);
         for (let i = 0; i < qs.length; i++) {
         const root = qs[i].root; const content = extractQuestionContent(qs[i]); const hash = content.text ? hashQ(content.text) : null; const hasImg = content.images.length > 0;
             log(`[${i + 1}/${qs.length}] Tipe: ${content.typeInfo.type} | Options: ${content.options.length} | Imgs: ${content.images.length}`);
-            if (content.typeInfo.type === 'unknown') { const cd = root.querySelectorAll('[role="combobox"],[role="listbox"],[class*="select2"],[class*="chosen"],[data-toggle="dropdown"]').length; log('✗ [' + (i + 1) + '] tipe unknown' + (cd ? ' — ' + cd + ' custom dropdown (select2/combobox) ketemu: kirim 🩺 Diag ke dev' : ' — kirim 🩺 Diag ke dev')); addMark(root, 'fail'); fail++; continue; }   // ⏱ v3.2.4: diagnosable
-            if (hash && state.database[hash]) { const d = state.database[hash]; if (applyAnswer(root, d.answer, content.typeInfo)) { addMark(root, 'ok'); ok++; log('💾 [' + (i + 1) + '/' + qs.length + '] dari cache →', String(d.answer).toUpperCase()); continue; }
+            if (content.typeInfo.type === 'unknown') { const cd = root.querySelectorAll('[role="combobox"],[role="listbox"],[class*="select2"],[class*="chosen"],[data-toggle="dropdown"]').length; log('✗ [' + (i + 1) + '] tipe unknown' + (cd ? ' — ' + cd + ' custom dropdown (select2/combobox) ketemu: kirim 🩺 Diag ke dev' : ' — kirim 🩺 Diag ke dev')); state.lastSummary.push('[' + (i + 1) + '] ' + content.typeInfo.type + ' → ✗ TIDAK KEDETECT (kirim Diag)'); addMark(root, 'fail'); fail++; continue; }   // ⏱ v3.2.4: diagnosable
+            if (hash && state.database[hash]) { const d = state.database[hash]; if (applyAnswer(root, d.answer, content.typeInfo)) { addMark(root, 'ok'); ok++; log('💾 [' + (i + 1) + '/' + qs.length + '] dari cache →', String(d.answer).toUpperCase()); state.lastSummary.push('[' + (i + 1) + '] ' + content.typeInfo.type + ' → 💾 cache: ' + String(d.answer).substring(0, 30)); continue; }
                 log('⚠️ [' + (i + 1) + '/' + qs.length + '] jawaban cache gak bisa diterapkan (opsi berubah?) → jawab ulang'); delete state.database[hash]; }   // 🩹 v3.1.1: dulu instant fail tanpa retry — sekarang fall-through ke solver
             const goOnly = CONFIG.AI_BACKEND === 'google' || noKey;   // 🌐 v3.0.0: GOOGLE-ONLY — jawab langsung dari hasil Google Search (tanpa api key)
             const t0Q = Date.now();
@@ -2133,8 +2131,9 @@ return dataUrl;
                 const conf = result.confidence || 50; const lowConf = conf < CONFIG.MIN_AI_CONFIDENCE;
                 if (applyAnswer(root, result.answer, content.typeInfo)) { if (lowConf) { addMark(root, 'warn'); warn++; } else { addMark(root, hasImg ? 'img' : 'ok'); if (hasImg) imgOK++; else ok++; } }
                 else { addMark(root, 'fail'); fail++; }
-                if (CONFIG.AUTO_SAVE_AI && hash && !lowConf) { newAI[hash] = { answer: result.answer, votes: 1, source: result.model || 'gemini', confidence: conf, type: content.typeInfo.type, model: result.model, text: content.text.substring(0, 200), updatedAt: Date.now() }; }
+                if (CONFIG.AUTO_SAVE_AI && hash && !lowConf && /gemini|groq|pollinations|duckai|cerebras|github|openrouter|local/i.test(String(result.model || ''))) { newAI[hash] = { answer: result.answer, votes: 1, source: result.model || 'gemini', confidence: conf, type: content.typeInfo.type, model: result.model, text: content.text.substring(0, 200), updatedAt: Date.now() }; }   // 🗑️ v3.2.6: hanya jawaban AI/ensemble yang di-cache — search-only (google-only-f1/f2) gak dipercaya buat diputer ulang (sumber 'jawabannya tetep salah')
             } else { addMark(root, 'fail'); fail++; }
+            state.lastSummary.push('[' + (i + 1) + '] ' + content.typeInfo.type + (hasImg ? ' 🖼' : '') + ' → ' + (result && result.answer ? String(result.answer).replace(/\n/g, ' | ').substring(0, 40) : '✗ GAGAL') + ' (' + ((result && result.model) || '?') + ', conf ' + ((result && result.confidence) || '-') + ')' + (result && (result.confidence || 0) < 40 ? ' ⚠' : ''));   // 🩺 v3.2.6: riwayat jawaban per soal → Diag nunjukin SALAHNYA dari siapa
             if (i < qs.length - 1) await sleep(600);   // 🩹 v2.5.3: jeda antar soal — SPA butuh re-render, klik kilat bikin crash
         }
         if (Object.keys(newAI).length > 0) { const merged = { ...state.database, ...newAI, __ver: CACHE_VER }; if (await writeDB(state.blobId, merged)) state.database = merged; }
@@ -2310,6 +2309,7 @@ return dataUrl;
             ];
             const qs2 = detectQuestions();
             if (qs2.length) { const c = extractQuestionContent(qs2[0]); rows.push('soal#1: tipe=' + c.typeInfo.type + ' | opsi=' + c.options.length + ' | teks=' + c.text.substring(0, 80)); }
+            if (state.lastSummary && state.lastSummary.length) { rows.push('--- riwayat run terakhir (jawaban dari siapa) ---'); state.lastSummary.slice(-40).forEach((r2) => rows.push(r2)); }
             rows.forEach((r) => console.log(r));
             return rows.join('\n');
         },
