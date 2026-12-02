@@ -1,17 +1,16 @@
 /* ============================================================
-   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v3.1.6
+   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v3.1.7
    Content script world:MAIN. Key diisi lewat POPUP (chrome.storage
    → bridge.js → postMessage) — berlaku di semua situs (Quizizz/
    Wayground, Extraordinary CBT, Moodle, Google Forms).
-   v3.1.6 FIX "multiple choice gak bisa": duck.ai yang diblok
-   jaringan bikin TIAP soal nunggu 20 dtk & gak pernah di-skip →
-   sekarang fail-fast 12 dtk + cooldown 3 menit (soal berikutnya
-   langsung lewat ke search/AI, gak nunggu), soal gambar di-skip
-   dari duck.ai (text-only). Teruji: cooldown 3/3, solver 13/13,
-   LocalMath 9/9.
-   v3.1.5 FREE-AI: duck.ai gratis tanpa key + katalog Groq 2026
-   (qwen3.8-27b). v3.1.4: 6 engine + rotasi. v3.1.3: LocalMath.
-   v3.1.2: Bing. v3.1.1: validasi+retry, cache persisten.
+   v3.1.7 MOODLE HARDENING (lms.smaialazhar33.sch.id):
+   - Fallback root soal [id^="question-"] (marker standar Moodle)
+     → theme LMS yg gak punya .que tetap ke-detect.
+   - 0 soal di halaman LMS yang dikenali → toast petunjuk (harus
+     di halaman ATTEMPT, bukan intro) + log ringkas DOM.
+   - API BARU: msb.diag() — laporan deteksi satu perintah buat
+     laporan bug (host, profile, jumlah .que/radio/opsi).
+   v3.1.6: duck.ai fail-fast+cooldown. v3.1.5: FREE-AI. dst.
    ============================================================ */
 
 
@@ -514,7 +513,7 @@
     /* CACHE VERSIONING: ganti logika jawaban = naikin ini → cache lama auto-dibuang
        (jawaban lama yang salah gak kepake lagi). Harus ikut versi script. */
     const CACHE_VER = 'msb-v3.1.1';   // 🗑️ prompt MCQ/vision berubah → semua ditanya ulang
-    const SCRIPT_VER = '3.1.6';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
+    const SCRIPT_VER = '3.1.7';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
 
     /* =========================================================================
        KUOTA / KEY STATE (MODE UNLIMITED)
@@ -554,9 +553,9 @@
     function noteProvOk(name) { provFailCount[name] = 0; }
 
     const SITES = {
-        'smaialazhar33.sch.id': { questionSelector: '.que', questionTextSel: '.qtext' },
-        'alazhar33': { questionSelector: '.que', questionTextSel: '.qtext' },   // 🆕 v2.6.4: Moodle alazhar33 di hosting manapun (infinityfree dll)
-        'moodle': { questionSelector: '.que', questionTextSel: '.qtext' },
+        'smaialazhar33.sch.id': { questionSelector: '.que, [id^="question-"]', questionTextSel: '.qtext, .formulation .qtext' },
+        'alazhar33': { questionSelector: '.que, [id^="question-"]', questionTextSel: '.qtext, .formulation .qtext' },   // 🆕 v2.6.4; 🩹 v3.1.7: fallback root id question-… (standar Moodle) — theme yg gak punya .que tetap ke-detect
+        'moodle': { questionSelector: '.que, [id^="question-"]', questionTextSel: '.qtext, .formulation .qtext' },
         'docs.google.com': { questionSelector: '.freebirdFormviewerViewItemsItemItem', questionTextSel: '.freebirdFormviewerViewItemsItemTitle' },
         'forms.gle': { questionSelector: '.freebirdFormviewerViewItemsItemItem', questionTextSel: '.freebirdFormviewerViewItemsItemItemTitle' },
         'quizizz.com': { questionSelector: '[class*="question-container" i], [data-question], [class*="questionScreen" i], [data-testid*="question" i], [class*="question-box" i], [class*="quiz-question" i], [class*="questionCard" i]', questionTextSel: '[class*="question-text" i], [class*="questionText" i], [data-testid*="question-text" i], [class*="question-content" i]' },
@@ -1940,7 +1939,12 @@
 
     async function runAll() {
         if (state.busy) { toast('Proses...', 1000); return; }
-        const qs = detectQuestions(); if (!qs.length) { toast('Tidak ada soal terdeteksi', 1500); return; }
+        const qs = detectQuestions(); if (!qs.length) {
+            const siteM = matchSite();
+            toast(siteM ? 'Gak ada soal ke-detect (profile LMS aktif) — pastikan udah di halaman ATTEMPT soal (klik "Attempt quiz / Mulai ujian" dulu), bukan halaman intro. Cek: msb.diag()' : 'Tidak ada soal terdeteksi', 4000);
+            log('⚠️ 0 soal | profile:', siteM ? 'match' : 'gak match', '| .que:', document.querySelectorAll('.que').length, '| id question-…:', document.querySelectorAll('[id^="question-"]').length, '| radio/checkbox:', document.querySelectorAll('input[type=radio],input[type=checkbox]').length, '→ detail lengkap: msb.diag()');
+            return;
+        }
         if (!geminiKeys().length && !CONFIG.GROQ_API_KEY && !CONFIG.OPENROUTER_API_KEY && !localAIReady() && CONFIG.AI_BACKEND !== 'google') toast('Gak ada backend → isi Groq key / Gemini key', 5000);   // 🩹 v3.0.1: mode GOOGLE-ONLY emang gak butuh key → jangan di-toast   // v2.5.8: gak nyesek mode Groq lagi
         state.busy = true; state.aiCallCount = 0;
         let ok = 0, fail = 0, warn = 0, imgOK = 0; const newAI = {};   // 🩹 v2.9.1: DI LUAR try — dulu di dalam try → setelah finally `ok is not defined` (error tiap selesai run)
@@ -2124,6 +2128,22 @@
         copyRoom: () => { navigator.clipboard.writeText(state.blobId); toast('Room ID dicopy!', 1500); },
         rebuild: () => { state.lastBody = null; ensureWidget(); },
         webSearch: async (query) => { if (!query) return console.log('pakai: msb.webSearch("pertanyaanmu")'); const r = await bridgeSearch(query); if (!r || r.src === 'none') return console.log('🔎 gagal semua engine'); const res = parseSearchResults(r.html, r.src); console.log('🔎 [' + r.src + '] ' + res.length + ' hasil:'); res.forEach((x, i) => console.log('[' + (i + 1) + '] ' + x)); return res; },
+        diag: () => {   // 🩹 v3.1.7: laporan deteksi satu perintah — kirim output ini kalau ada situs yang gak kejawab
+            const siteM = matchSite();
+            const rows = [
+                '=== MSB DIAG v' + SCRIPT_VER + ' ===',
+                'host/path: ' + location.hostname + location.pathname,
+                'profile situs: ' + (siteM ? (SITES['smaialazhar33.sch.id'] === siteM ? 'smaialazhar33' : 'match') : 'TIDAK match'),
+                '.que: ' + document.querySelectorAll('.que').length + ' | [id^=question-]: ' + document.querySelectorAll('[id^="question-"]').length,
+                '.qtext: ' + document.querySelectorAll('.qtext').length + ' | input radio/checkbox: ' + document.querySelectorAll('input[type=radio],input[type=checkbox]').length,
+                'label opsi: ' + document.querySelectorAll('label').length + ' | iframe: ' + window.frames.length + ' (top: ' + (window === window.top) + ')',
+                'soal terdeteksi: ' + detectQuestions().length
+            ];
+            const qs2 = detectQuestions();
+            if (qs2.length) { const c = extractQuestionContent(qs2[0]); rows.push('soal#1: tipe=' + c.typeInfo.type + ' | opsi=' + c.options.length + ' | teks=' + c.text.substring(0, 80)); }
+            rows.forEach((r) => console.log(r));
+            return rows.join('\n');
+        },
         inspect: () => { const qs = detectQuestions(); console.log('=== INSPECT v' + SCRIPT_VER + ' ===  Soal:', qs.length, '| backend:', CONFIG.AI_BACKEND, '| key:', CONFIG.GEMINI_API_KEY ? 'ada' : 'kosong', '| local:', localAIReady()); if (!qs.length) return 'no questions'; const c = extractQuestionContent(qs[0]); console.log('Tipe:', c.typeInfo.type, '| Options:', c.options.length, '| Images:', c.images.length); console.log('Teks:', c.text.substring(0, 200)); return c; }
     };
 
