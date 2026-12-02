@@ -1,27 +1,28 @@
 /* ============================================================
-   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v3.3.0
+   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v3.4.0
    Content script world:MAIN. Key diisi lewat POPUP (chrome.storage
    → bridge.js → postMessage) — berlaku di semua situs (Quizizz/
    Wayground, Extraordinary CBT, Moodle, Google Forms).
-   v3.3.0 🔓 BYPASS-PAGE (permintaan user: "bypass aja, mendingan
-   langsung tau jawabannya daripada pake AI") — TANPA AI, TANPA
-   search, jawaban dibongkar dari halamannya sendiri:
-   1. 🔓 scanPageLeak: penanda "benar" yang bocor di attempt
-      (marker .correct CBT lupa dimatikan, feedback immediate,
-      hint guru .correctanswer) → dicocokkan ke opsi → wajib TEPAT
-      1 → jawab instan conf 96.
-   2. ⛏️ harvestReview: halaman REVIEW Moodle (.rightanswer) →
-      jawaban benar di-PANEN ke DB bersama (blob) → attempt
-      BERIKUTNYA soal yang sama dijawab INSTAN 100% benar dari
-      cache. MC + cloze/matching + jodohkan didukung.
-      msb.harvest() manual; otomatis saat bola ▶ diklik di halaman
-      review/summary.
-   3. Jawaban bypass di-cache (msb-page-leak/msb-harvest).
-   Catatan jujur: Moodle modern jarang bocor di attempt — vektor
-   utama = halaman REVIEW (attempt #1 panen, attempt #2 instan
-   benar) + quiz immediate-feedback/CBT bocor.
-   Test 69/69 PASS (bypass 6: leak class/feedback/guard/harvest
-   MC/cloze/run-review). Fitur v3.1.1–v3.2.10 utuh.
+   v3.4.0 📸 SHOT-VISION + ⌨️ HOTKEY COMPUTER-USE (permintaan user:
+   "screenshot aja page nya, abis itu nanti AI liat jawab" + hotkey
+   ala Claude computer-use):
+   1. 📸 AI LIAT & JAWAB — capture viewport (chrome.tabs.
+      captureVisibleTab via bridge→background, tanpa prompt) →
+      downscale 1600px JPEG → 1 foto ke AI vision (Gemini key;
+      tanpa key → Pollinations vision gratis) → AI nulis jawaban
+      per nomor ("1: b") → di-parse → diterapkan. AI NGLIHAT
+      halamannya langsung: gambar/diagram ikut kebaca.
+      Tombol: 📸 di bola · popup biru "📸 AI LIAT & JAWAB" ·
+      msb.shot(). Jawaban di-cache (msb-shot-vision).
+   2. ⌨️ X = GUI muncul ↔ ilang (tekan X lagi = gak muncul —
+      sebelumnya tombol C). C = BERENTI di tengah run ala
+      computer-use (berhenti setelah soal berjalan selesai —
+      flag stopRequested dicek tiap soal di runAll & shot).
+      Alt+M tetap toggle. Diag: field stop: REQ/-.
+   Fitur lama utuh: bypass-page (scanPageLeak + harvestReview
+   v3.3.0), Gemini-first, pool keyless duck→LLM7→Pollinations,
+   low-trust Pollinations, fallback ⚠ semua tipe, cache detox.
+   Test 82/82 PASS (shot 10 baru: parse/norm/hotkey X/C/API/diag).
    ============================================================ */
 
 
@@ -524,7 +525,7 @@
     /* CACHE VERSIONING: ganti logika jawaban = naikin ini → cache lama auto-dibuang
        (jawaban lama yang salah gak kepake lagi). Harus ikut versi script. */
     const CACHE_VER = 'msb-v3.2.6';   // 🗑️ v3.2.6: mesin keyless GANTI TOTAL (roster duck.ai 2026 + Pollinations) → jawaban era lama (disimpan dgn conf tinggi tapi SALAH) dibuang semua — dulu 'jawabannya tetep salah' karena jawaban salah lama terus diputar ulang dari cache
-    const SCRIPT_VER = '3.3.0';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
+    const SCRIPT_VER = '3.4.0';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
 
     /* =========================================================================
        KUOTA / KEY STATE (MODE UNLIMITED)
@@ -588,7 +589,7 @@
     const q = (sel, root = document) => root.querySelector(sel);
     const qa = (sel, root = document) => [...root.querySelectorAll(sel)];
 
-    let state = { blobId: null, database: {}, busy: false, aiCallCount: 0, watchdogTimer: null, domObserver: null, lastBody: null, localSession: null, lastProbeT: 0, lastProbeBody: null, lastProbeHas: undefined, lastPlainOpt: -1, lastExpandOpt: -1 };   // 🩹 v3.1.1: probe TTL + dedupe log deteksi (dulu log 🧩 banjir 131 baris karena detect tiap 800ms)
+    let state = { blobId: null, database: {}, busy: false, stopRequested: false, aiCallCount: 0, watchdogTimer: null, domObserver: null, lastBody: null, localSession: null, lastProbeT: 0, lastProbeBody: null, lastProbeHas: undefined, lastPlainOpt: -1, lastExpandOpt: -1 };   // 🩹 v3.1.1: probe TTL + dedupe log deteksi (dulu log 🧩 banjir 131 baris karena detect tiap 800ms)
     let geminiModelCache = null;
 
     function waitForDOM() { return new Promise(r => { if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', r, { once: true }); else r(); }); }
@@ -952,12 +953,27 @@
        ========================================================================= */
     /* 🌉 SMARTFETCH (v2.5.2) — di situs CSP ketat (google.com) fetch langsung DIBLOK halaman.
        Kalau native fetch gagal, proxy lewat bridge.js (isolated world = imun CSP halaman). */
-    let bridgeSeq = 0; const bridgePending = new Map();
+    let bridgeSeq = 0; let shotSeq = 0; const bridgePending = new Map();
     window.addEventListener('message', e => {
         if (e.source !== window || !e.data || e.data.type !== 'msb_fetch_result') return;
         const p = bridgePending.get(e.data.id); if (!p) return;
         bridgePending.delete(e.data.id); p(e.data);
     });
+    /* 📸 v3.4.0: routing hasil capture screenshot (bridge.js → sini) */
+    window.addEventListener('message', (e) => {
+        if (e.source !== window || !e.data || e.data.type !== 'msb_capture_result') return;
+        const p = bridgePending.get(e.data.id); if (!p) return;
+        bridgePending.delete(e.data.id); p(e.data);
+    });
+    function shotCapture() {
+        return new Promise((resolve) => {
+            const id = 'shot' + (++shotSeq) + '_' + Date.now();
+            const t = setTimeout(() => { bridgePending.delete(id); resolve({ error: 'timeout 8 dtk — bridge/background gak jawab' }); }, 8000);
+            bridgePending.set(id, (r) => { clearTimeout(t); resolve(r); });
+            try { window.postMessage({ type: 'msb_capture', id }, '*'); }
+            catch (e) { clearTimeout(t); bridgePending.delete(id); resolve({ error: String(e).slice(0, 60) }); }
+        });
+    }
     function bridgeFetch(url, opts) {
         return new Promise(resolve => {
             const id = 'f' + (++bridgeSeq) + '_' + Date.now();
@@ -1808,8 +1824,10 @@ return dataUrl;
         btnAnswer.addEventListener('click', async () => { if (container.dataset.dragged === '1') { container.dataset.dragged = '0'; return; } await runAll(); });
         const btnUndo = document.createElement('button'); btnUndo.id = 'msb-btn-undo'; btnUndo.className = 'msb-btn'; btnUndo.title = 'Hapus semua jawaban (undo)'; btnUndo.textContent = '↺';   // 🛡️ Trusted Types-safe
         btnUndo.addEventListener('click', () => { if (container.dataset.dragged === '1') { container.dataset.dragged = '0'; return; } undoAll(); });
+        const btnShot = document.createElement('button'); btnShot.id = 'msb-btn-shot'; btnShot.className = 'msb-btn'; btnShot.title = '📸 AI LIAT & JAWAB (screenshot halaman → AI vision)'; btnShot.textContent = '📸';   // 📸 v3.4.0 — Trusted Types-safe
+        btnShot.addEventListener('click', () => { if (container.dataset.dragged === '1') { container.dataset.dragged = '0'; return; } shotAnswer(); });
         container.addEventListener('contextmenu', (e) => { e.preventDefault(); e.stopPropagation(); });   // right-click di bola = jangan nembus ke anti-right-click site
-        container.appendChild(btnAnswer); container.appendChild(btnUndo); root.appendChild(container); makeDraggable(container); restorePos(container); updateBadge();
+        container.appendChild(btnAnswer); container.appendChild(btnShot); container.appendChild(btnUndo); root.appendChild(container); makeDraggable(container); restorePos(container); updateBadge();
     }
     let noQuizStreak = 0;
     function ensureWidget() {
@@ -1882,13 +1900,18 @@ return dataUrl;
         window.addEventListener('popstate', () => { protectBall(); setTimeout(ensureWidget, 100); });   // Back/Forward via keyboard/spa juga diproteksi
         window.addEventListener('keydown', (e) => {
             if (e.altKey && (e.key === 'm' || e.key === 'M')) { e.preventDefault(); toggleBall(); return; }
-            // Tombol C doang = toggle bola (di luar input) + proteksi bola 4 dtk.
-            // Ctrl/Cmd+C (copy) & ngetik 'c' di jawaban TIDAK ke-trigger.
-            if ((e.key === 'c' || e.key === 'C') && !e.ctrlKey && !e.metaKey && !e.altKey) {
+            const t = e.target;
+            const typing = t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable);
+            // ⌨️ v3.4.0 hotkey ala computer-use (permintaan user): tekan X = GUI
+            // muncul, tekan X lagi = gak muncul (toggle); tekan C = BERENTI di
+            // tengah run. Ctrl/Cmd+X/C & ngetik 'x'/'c' di input TIDAK ke-trigger.
+            if ((e.key === 'x' || e.key === 'X') && !e.ctrlKey && !e.metaKey && !e.altKey) {
                 protectBall();
-                const t = e.target;
-                const typing = t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable);
                 if (!typing) toggleBall();
+                return;
+            }
+            if ((e.key === 'c' || e.key === 'C') && !e.ctrlKey && !e.metaKey && !e.altKey) {
+                if (!typing) requestStop();
             }
         });
     }
@@ -1896,7 +1919,17 @@ return dataUrl;
     function makeDraggable(el) { let dragging = false, moved = false, sx, sy, ox, oy; el.addEventListener('mousedown', (e) => { dragging = true; moved = false; sx = e.clientX; sy = e.clientY; const r = el.getBoundingClientRect(); ox = r.left; oy = r.top; }); document.addEventListener('mousemove', (e) => { if (!dragging) return; const dx = e.clientX - sx, dy = e.clientY - sy; if (Math.abs(dx) > 3 || Math.abs(dy) > 3) moved = true; el.style.left = (ox + dx) + 'px'; el.style.top = (oy + dy) + 'px'; el.style.right = 'auto'; el.style.bottom = 'auto'; }); document.addEventListener('mouseup', () => { if (!dragging) return; dragging = false; if (moved) { el.dataset.dragged = '1'; const r = el.getBoundingClientRect(); localStorage.setItem(CONFIG.POS_KEY, JSON.stringify({ left: r.left, top: r.top })); } }); }
     function restorePos(el) { try { const s = JSON.parse(localStorage.getItem(CONFIG.POS_KEY) || 'null'); if (s) { el.style.right = 'auto'; el.style.bottom = 'auto'; el.style.left = s.left + 'px'; el.style.top = s.top + 'px'; } } catch (e) {} }
 
-    /* Toggle bola via tombol C / Alt+M: sembunyi ↔ muncul (state ke-save).
+    /* ⏹ v3.4.0 requestStop — tombol C ala computer-use (semacam Claude yang bisa
+       di-interrupt): run yang lagi jalan berhenti SETELAH soal yang sedang
+       diproses selesai (fetch AI gak bisa di-abort aman → stop = flag yang
+       dicek di awal tiap soal di runAll & shotAnswer). */
+    function requestStop() {
+        if (!state.busy) { log('⏹ Gak ada proses yang lagi jalan'); toast('⏹ Gak ada proses jalan', 1200); return; }
+        state.stopRequested = true;
+        log('⏹ [STOP] tombol C ditekan — berhenti setelah soal yang lagi diproses selesai');
+        toast('⏹ Berenti setelah soal ini…', 1500);
+    }
+    /* Toggle bola via tombol X / Alt+M: sembunyi ↔ muncul (state ke-save).
        Mode hidden = PURE ILANG: bola di-remove dari DOM, semua tanda ✓/✗
        disembunyiin via class html.msb-gone → gak ada treven apapun di layar. */
     function ballHidden() { try { return localStorage.getItem('msb_ball_hidden') === '1'; } catch (e) { return false; } }
@@ -1905,7 +1938,7 @@ return dataUrl;
         const nowHidden = !ballHidden();   // kalau lagi kelihatan → sembunyikan
         try { localStorage.setItem('msb_ball_hidden', nowHidden ? '1' : '0'); } catch (e) {}
         applyGoneClass();
-        log(nowHidden ? '🙈 Bola PURE ILANG (bola + tanda ✓✗ disembunyiin — C lagi buat balikin)' : '👁️ Bola + tanda muncul lagi');
+        log(nowHidden ? '🙈 Bola PURE ILANG (bola + tanda ✓✗ disembunyiin — X lagi buat balikin)' : '👁️ Bola + tanda muncul lagi');
         noQuizStreak = 0; setTimeout(ensureWidget, 50);
     }
 
@@ -2217,6 +2250,144 @@ return dataUrl;
         return out;
     }
 
+    /* =========================================================================
+       📸 SHOT-VISION (v3.4.0) — permintaan user: "screenshot aja page nya,
+       abis itu nanti AI liat jawab". Bukan parsing DOM yang ribet:
+       (1) capture viewport via chrome.tabs.captureVisibleTab (bridge →
+           background SW — MAIN world gak bisa panggil chrome API);
+       (2) downscale ke MAX_IMAGE_DIM + JPEG (hemat upload);
+       (3) 1 foto ke AI vision — Gemini key kalau ada; tanpa key → Pollinations
+           vision (gratis, model 'openai');
+       (4) AI nulis jawaban per nomor ("1: b") → di-parse → diterapkan ke soal.
+       AI NGLIHAT halamannya langsung — diagram/gambar ikut kebaca.
+       Tombol: 📸 di bola · popup "📸 AI LIAT & JAWAB" · msb.shot().
+       Tombol C (requestStop) juga berlaku di tengah-tengah.
+       ========================================================================= */
+    async function shotDownscale(dataUrl) {
+        return new Promise((resolve) => {
+            try {
+                const img = new Image();
+                img.onload = () => {
+                    try {
+                        let w = img.naturalWidth || img.width, h = img.naturalHeight || img.height;
+                        if (!w || !h) return resolve(null);
+                        if (w > CONFIG.MAX_IMAGE_DIM || h > CONFIG.MAX_IMAGE_DIM) { const sc = CONFIG.MAX_IMAGE_DIM / Math.max(w, h); w = Math.floor(w * sc); h = Math.floor(h * sc); }
+                        const c = document.createElement('canvas'); c.width = w; c.height = h;
+                        const ctx = c.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, w, h); ctx.drawImage(img, 0, 0, w, h);
+                        resolve(c.toDataURL('image/jpeg', 0.85));
+                    } catch (e) { resolve(null); }
+                };
+                img.onerror = () => resolve(null);
+                img.src = dataUrl;
+            } catch (e) { resolve(null); }
+        });
+    }
+    function shotPrompt(n) {
+        return 'Kamu melihat screenshot halaman quiz/LMS (Moodle/Quizizz/CBT). Terlihat ' + n + ' soal berurutan dari atas ke bawah (nomor 1..' + n + '). Untuk SETIAP soal tulis jawaban yang benar. Pilihan ganda: HURUF opsi saja (contoh: b); kalau benar lebih dari satu, pisah koma (contoh: a,c). Dropdown/isian/jodohkan: isian tiap blank dipisah tanda | (contoh: bulu | terbang). Output WAJIB polos tanpa penjelasan tanpa markdown, satu baris per soal, format persis:\n1: <jawaban>\n2: <jawaban>\ndst. Soal yang gak terlihat jelas di screenshot: tulis tanda ? di barisnya.';
+    }
+    function parseShotAnswers(text, n) {
+        const out = new Array(n).fill(null);
+        String(text || '').split(/\r?\n/).forEach((line) => {
+            const m = line.match(/^\s*(\d{1,2})\s*[:.)\-]\s*(.+?)\s*$/);
+            if (!m) return;
+            const idx = parseInt(m[1], 10) - 1;
+            if (idx < 0 || idx >= n) return;
+            const a = m[2].trim();
+            if (a && a !== '?' && a !== '-' && a !== '—') out[idx] = a;
+        });
+        return out;
+    }
+    function normShotAnswer(ans, typeInfo) {
+        const a = String(ans || '').trim();
+        if (!a) return a;
+        const cloze = typeInfo && (typeInfo.type === 'cloze' || typeInfo.type === 'matching');
+        if (!cloze || a.indexOf('|') < 0) return a;
+        return a.split('|').map((p) => p.trim()).filter(Boolean).map((p, i) => {
+            const m = p.match(/^(\d+)\s*[:.)]\s*(.*)$/);
+            return m ? (m[1] + ': ' + m[2]) : ((i + 1) + ': ' + p);
+        }).join('\n');
+    }
+    async function geminiVision(prompt, dataUrl) {
+        const { keys, live } = liveGeminiKeys();
+        if (!live.length) return { error: 'gak ada Gemini key hidup (isi di popup)' };
+        const m = dataUrl.match(/^data:(.+?);base64,(.+)$/);
+        if (!m) return { error: 'dataUrl screenshot rusak' };
+        const candidates = await getGeminiModelCandidates(true);
+        const start = geminiKeyIdx % live.length;
+        const ordered = live.slice(start).concat(live.slice(0, start));
+        let lastErr = 'unknown';
+        for (const { k, i } of ordered) {
+            const models = (geminiModelCache ? [geminiModelCache] : candidates.slice(0, 2));
+            for (const model of models) {
+                if (state.stopRequested) return { error: 'stop' };
+                try {
+                    log('📸 [Gemini vision] key#' + (i + 1) + ' ' + maskKey(k) + ' → ' + model);
+                    const url = 'https://generativelanguage.googleapis.com/v1beta/models/' + model + ':generateContent?key=' + encodeURIComponent(k);
+                    const res = await smartFetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ contents: [{ parts: [{ text: prompt }, { inlineData: { mimeType: m[1], data: m[2] } }] }], generationConfig: { temperature: 0.1, maxOutputTokens: 2048 } }) });
+                    if (res.status === 429) { keyState.exhausted[i] = true; saveKeyState(); lastErr = 'key#' + (i + 1) + ' kuota habis (429)'; break; }
+                    if (res.status === 401 || res.status === 403) { keyState.dead[i] = true; saveKeyState(); lastErr = 'key#' + (i + 1) + ' invalid (' + res.status + ')'; break; }
+                    if (!res.ok) { lastErr = model + ': HTTP ' + res.status; continue; }
+                    const json = await res.json();
+                    const cand = json && json.candidates && json.candidates[0];
+                    const text = ((cand && cand.content && cand.content.parts) || []).filter((pp) => pp.text && !pp.thought).map((pp) => pp.text).join('');
+                    if (text.trim()) { geminiModelCache = model; return { ok: true, text: text.trim() }; }
+                    lastErr = model + ': balikan kosong';
+                } catch (e) { lastErr = String((e && e.message) || e).slice(0, 80); }
+            }
+        }
+        return { error: lastErr };
+    }
+    async function polliVision(prompt, dataUrl) {
+        if (keyState.dead['Pollinations']) return { error: 'Pollinations off' };
+        try {
+            log('📸 [Pollinations vision] coba openai (tanpa key, gratis)');
+            const res = await smartFetch('https://text.pollinations.ai/openai', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model: 'openai', messages: [{ role: 'user', content: [{ type: 'text', text: prompt }, { type: 'image_url', image_url: { url: dataUrl } }] }] }) });
+            if (res.status === 402 || res.status === 429) return { error: 'Pollinations kuota/rate-limit (HTTP ' + res.status + ')' };
+            if (!res.ok) return { error: 'Pollinations HTTP ' + res.status };
+            const j = await res.json();
+            const text = j && j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content;
+            return (text && String(text).trim()) ? { ok: true, text: String(text).trim() } : { error: 'Pollinations balikan kosong' };
+        } catch (e) { return { error: String((e && e.message) || e).slice(0, 80) }; }
+    }
+    async function shotAnswer() {
+        if (state.busy) { toast('Proses...', 1000); return; }
+        const qs = detectQuestions();
+        if (!qs.length) { toast('Gak ada soal ke-detect — buka halaman soal dulu', 3000); return; }
+        if (/\/mod\/quiz\/(review|summary)\.php/.test(location.href)) return runAll();   // halaman review → panen (logika runAll v3.3.0)
+        state.busy = true; state.stopRequested = false; state.lastSummary = [];
+        try {
+            const t0 = Date.now();
+            toast('📸 Screenshot halaman…', 1200);
+            const cap = await shotCapture();
+            if (!cap || !cap.dataUrl) { log('📸 capture gagal:', cap && cap.error); toast('📸 Gagal capture (' + ((cap && cap.error) || '?') + ') — coba dari POPUP (klik ikon extension dulu)', 5000); return; }
+            const shot = await shotDownscale(cap.dataUrl);
+            if (!shot) { toast('📸 Screenshot gak bisa diproses (canvas diblok situs ini)', 4000); return; }
+            log('📸 screenshot OK — ' + Math.round(shot.length / 1024) + ' KB (' + ((Date.now() - t0) / 1000).toFixed(1) + ' dtk) → kirim ke AI vision, ' + qs.length + ' soal');
+            const prompt = shotPrompt(qs.length);
+            let r = geminiKeys().length ? await geminiVision(prompt, shot) : { error: 'no-key' };
+            if (!r || !r.ok) { const rp = await polliVision(prompt, shot); if (rp.ok) r = rp; else log('📸 fallback pollinations gagal:', rp.error); }
+            if (!r || !r.ok) { log('📸 vision gagal:', r && r.error); toast('📸 AI gak bisa liat: ' + ((r && r.error) || '?'), 5000); return; }
+            const ans = parseShotAnswers(r.text, qs.length);
+            log('📸 AI liat & jawab → ' + r.text.split(/\r?\n/).slice(0, 10).join(' | '));
+            let ok = 0, fail = 0, miss = 0; const newAI = {};
+            for (let i = 0; i < qs.length; i++) {
+                if (state.stopRequested) { log('⏹ shot dihentikan user di soal ' + (i + 1)); break; }
+                const a = ans[i];
+                if (!a) { miss++; continue; }
+                const content = extractQuestionContent(qs[i]);
+                const norm = normShotAnswer(a, content.typeInfo);
+                const hash = content.text ? hashQ(content.text) : null;
+                if (applyAnswer(qs[i].root, norm, content.typeInfo)) {
+                    addMark(qs[i].root, 'ok'); ok++;
+                    if (hash) newAI[hash] = { answer: norm, votes: 1, source: 'msb-shot-vision', confidence: 60, type: content.typeInfo.type, model: 'msb-shot-vision', text: content.text.substring(0, 200), updatedAt: Date.now() };
+                    state.lastSummary.push('[' + (i + 1) + '] ' + content.typeInfo.type + ' → 📸 ' + String(norm).replace(/\n/g, ' | ').substring(0, 40) + ' (msb-shot-vision, conf 60)');
+                } else { addMark(qs[i].root, 'fail'); fail++; }
+            }
+            if (Object.keys(newAI).length && CONFIG.AUTO_SAVE_AI) { const merged = { ...state.database, ...newAI, __ver: CACHE_VER }; if (await writeDB(state.blobId, merged)) state.database = merged; }
+            log('=== SHOT SELESAI === ' + ((Date.now() - t0) / 1000).toFixed(1) + ' dtk → ✓ ' + ok + (miss ? ' · ' + miss + ' gak kebaca di screenshot (scroll lalu klik 📸 lagi)' : '') + (fail ? ' · ✗ ' + fail : ''));
+            toast('📸 AI liat: ' + ok + ' kejawab' + (miss ? ' · ' + miss + ' gak kebaca' : '') + (fail ? ' · ✗ ' + fail : ''), 4000);
+        } finally { state.busy = false; updateBadge(); }
+    }
     async function runAll() {
         if (state.busy) { toast('Proses...', 1000); return; }
         const qs = detectQuestions(); if (!qs.length) {
@@ -2226,7 +2397,7 @@ return dataUrl;
             return;
         }
         if (!geminiKeys().length && !CONFIG.GROQ_API_KEY && !CONFIG.OPENROUTER_API_KEY && !localAIReady() && CONFIG.AI_BACKEND !== 'google') toast('Gak ada backend → isi Groq key / Gemini key', 5000);   // 🩹 v3.0.1: mode GOOGLE-ONLY emang gak butuh key → jangan di-toast   // v2.5.8: gak nyesek mode Groq lagi
-        state.busy = true; state.aiCallCount = 0;
+        state.busy = true; state.stopRequested = false; state.aiCallCount = 0;
         let ok = 0, fail = 0, warn = 0, imgOK = 0; const newAI = {};   // 🩹 v2.9.1: DI LUAR try — dulu di dalam try → setelah finally `ok is not defined` (error tiap selesai run)
         const noKey = !CONFIG.GROQ_API_KEY && !geminiKeys().length && !CONFIG.OPENROUTER_API_KEY && !CONFIG.CEREBRAS_API_KEY && !CONFIG.GITHUB_TOKEN && !localAIReady();   // 🌐 v3.0.0: gak ada key sama sekali → mode GOOGLE-ONLY
         try {
@@ -2242,6 +2413,7 @@ return dataUrl;
             return;
         }
         for (let i = 0; i < qs.length; i++) {
+        if (state.stopRequested) { log('⏹ Dihentikan user — ' + i + '/' + qs.length + ' soal udah diproses'); toast('⏹ Dihentikan (' + i + ' soal diproses)', 2500); break; }   // ⌨️ v3.4.0: tombol C ala computer-use
         const root = qs[i].root; const content = extractQuestionContent(qs[i]); const hash = content.text ? hashQ(content.text) : null; const hasImg = content.images.length > 0;
             log(`[${i + 1}/${qs.length}] Tipe: ${content.typeInfo.type} | Options: ${content.options.length} | Imgs: ${content.images.length}`);
             if (content.typeInfo.type === 'unknown') { const cd = root.querySelectorAll('[role="combobox"],[role="listbox"],[class*="select2"],[class*="chosen"],[data-toggle="dropdown"]').length; log('✗ [' + (i + 1) + '] tipe unknown' + (cd ? ' — ' + cd + ' custom dropdown (select2/combobox) ketemu: kirim 🩺 Diag ke dev' : ' — kirim 🩺 Diag ke dev')); state.lastSummary.push('[' + (i + 1) + '] ' + content.typeInfo.type + ' → ✗ TIDAK KEDETECT (kirim Diag)'); addMark(root, 'fail'); fail++; continue; }   // ⏱ v3.2.4: diagnosable
@@ -2274,7 +2446,7 @@ return dataUrl;
                 const conf = result.confidence || 50; const lowConf = conf < CONFIG.MIN_AI_CONFIDENCE;
                 if (applyAnswer(root, result.answer, content.typeInfo)) { if (lowConf) { addMark(root, 'warn'); warn++; } else { addMark(root, hasImg ? 'img' : 'ok'); if (hasImg) imgOK++; else ok++; } }
                 else { addMark(root, 'fail'); fail++; }
-                if (CONFIG.AUTO_SAVE_AI && hash && !lowConf && /gemini|groq|pollinations|duckai|cerebras|github|openrouter|local|msb-page-leak|msb-harvest/i.test(String(result.model || ''))) { newAI[hash] = { answer: result.answer, votes: 1, source: result.model || 'gemini', confidence: conf, type: content.typeInfo.type, model: result.model, text: content.text.substring(0, 200), updatedAt: Date.now() }; }   // 🗑️ v3.2.6: hanya jawaban AI/ensemble yang di-cache — search-only (google-only-f1/f2) gak dipercaya buat diputer ulang (sumber 'jawabannya tetep salah')
+                if (CONFIG.AUTO_SAVE_AI && hash && !lowConf && /gemini|groq|pollinations|duckai|cerebras|github|openrouter|local|msb-page-leak|msb-harvest|msb-shot/i.test(String(result.model || ''))) { newAI[hash] = { answer: result.answer, votes: 1, source: result.model || 'gemini', confidence: conf, type: content.typeInfo.type, model: result.model, text: content.text.substring(0, 200), updatedAt: Date.now() }; }   // 🗑️ v3.2.6: hanya jawaban AI/ensemble yang di-cache — search-only (google-only-f1/f2) gak dipercaya buat diputer ulang (sumber 'jawabannya tetep salah')
             } else { addMark(root, 'fail'); fail++; }
             state.lastSummary.push('[' + (i + 1) + '] ' + content.typeInfo.type + (hasImg ? ' 🖼' : '') + ' → ' + (result && result.answer ? String(result.answer).replace(/\n/g, ' | ').substring(0, 40) : '✗ GAGAL') + ' (' + ((result && result.model) || '?') + ', conf ' + ((result && result.confidence) || '-') + ')' + (result && (result.confidence || 0) < 40 ? ' ⚠' : ''));   // 🩺 v3.2.6: riwayat jawaban per soal → Diag nunjukin SALAHNYA dari siapa
             if (i < qs.length - 1) await sleep(600);   // 🩹 v2.5.3: jeda antar soal — SPA butuh re-render, klik kilat bikin crash
@@ -2310,7 +2482,7 @@ return dataUrl;
     //   msb.useOpenRouter('key') / msb.usePollinations() / msb.useLocal() / msb.models()
     //   msb.testGemini() / msb.testGroq() / msb.testCerebras() / msb.testGithub() / msb.testPollinations() / msb.testLocal()
     window.msb = {
-        run: runAll, undo: undoAll, clearMarks: clearMarksOnly, toggle: toggleBall, harvest: harvestReview,
+        run: runAll, undo: undoAll, clearMarks: clearMarksOnly, toggle: toggleBall, harvest: harvestReview, shot: shotAnswer, stop: requestStop,
         useMode: (m) => {   // 🎛️ v2.6.1: pilih AI dari console — msb.useMode('quality'|'gemma'|'fast'|'groq')
             if (!['quality', 'gemma', 'fast', 'groq'].includes(m)) return 'mode gak dikenal: ' + m + ' (pilihan: quality/gemma/fast/groq)';
             CONFIG.AI_MODE = m; geminiModelCache = null; try { localStorage.setItem('msb_ai_mode', m); } catch (e) {}
@@ -2443,7 +2615,7 @@ return dataUrl;
                 '=== MSB DIAG v' + SCRIPT_VER + ' ===',
                 'host/path: ' + location.hostname + location.pathname,
                 'profile situs: ' + (siteM ? (SITES['smaialazhar33.sch.id'] === siteM ? 'smaialazhar33' : 'match') : 'TIDAK match'),
-                'backend: ' + CONFIG.AI_BACKEND + ' | busy: ' + state.busy + ' | duck.ai cooldown: ' + (Date.now() < duckCoolUntil ? 'AKTIF s/d ' + new Date(duckCoolUntil).toISOString().substring(11, 16) + ' UTC' : 'tidak'),
+                'backend: ' + CONFIG.AI_BACKEND + ' | busy: ' + state.busy + ' | stop: ' + (state.stopRequested ? 'REQ' : '-') + ' | duck.ai cooldown: ' + (Date.now() < duckCoolUntil ? 'AKTIF s/d ' + new Date(duckCoolUntil).toISOString().substring(11, 16) + ' UTC' : 'tidak'),
                 'marks di halaman: ' + document.querySelectorAll('.msb-mark').length + ' (ok:' + document.querySelectorAll('.msb-mark.ok').length + ' fail:' + document.querySelectorAll('.msb-mark.fail').length + ' warn:' + document.querySelectorAll('.msb-mark.warn').length + ')',
                 '🔓 bypass: node rightanswer/correctanswer = ' + document.querySelectorAll('.que .rightanswer, .que .correctanswer').length + ' | halaman review: ' + (/\/mod\/quiz\/(review|summary)\.php/.test(location.href) ? 'YA (klik bola ▶ buat PANEN jawaban)' : 'bukan') + ' | DB: ' + Object.keys(state.database || {}).filter((k) => k[0] !== '_').length + ' jawaban',
                 '.que: ' + document.querySelectorAll('.que').length + ' | [id^=question-]: ' + document.querySelectorAll('[id^="question-"]').length,

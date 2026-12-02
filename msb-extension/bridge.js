@@ -75,6 +75,21 @@
         }
     });
 
+    /* ---- (2d) SCREENSHOT relay (v3.4.0): captureVisibleTab cuma bisa dari
+       background SW — bola 📸 di MAIN world minta lewat sini. ---- */
+    window.addEventListener('message', (e) => {
+        if (e.source !== window || !e.data || e.data.type !== 'msb_capture') return;
+        const { id } = e.data;
+        try {
+            chrome.runtime.sendMessage({ type: 'msb_bg_capture' }, (res) => {
+                if (chrome.runtime.lastError || !res) res = { error: (chrome.runtime.lastError && chrome.runtime.lastError.message) || 'SW gak jawab' };
+                try { window.postMessage({ type: 'msb_capture_result', id, dataUrl: res.dataUrl, error: res.error }, '*'); } catch (err) {}
+            });
+        } catch (err) {
+            try { window.postMessage({ type: 'msb_capture_result', id, error: String(err) }, '*'); } catch (e2) {}
+        }
+    });
+
     /* ---- (3) fallback inject buat Chrome jadul ---- */
     function tryInject() {
         try {

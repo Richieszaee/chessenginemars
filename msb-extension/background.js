@@ -100,6 +100,22 @@
         return true;
     });
 
+    /* ---------- 📸 SCREENSHOT (v3.4.0): captureVisibleTab → dataUrl ----------
+       Permintaan dari bola 📸 (bridge.js). host_permissions <all_urls> =
+       capture sah di semua situs tanpa prompt. ---------- */
+    chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+        if (!msg || msg.type !== 'msb_bg_capture') return false;
+        try {
+            const wid = (sender && sender.tab && typeof sender.tab.windowId === 'number') ? sender.tab.windowId : (chrome.windows && chrome.windows.WINDOW_ID_CURRENT);
+            chrome.tabs.captureVisibleTab(wid, { format: 'png' }, (dataUrl) => {
+                const err = chrome.runtime.lastError && chrome.runtime.lastError.message;
+                if (err || !dataUrl) sendResponse({ error: err || 'capture kosong' });
+                else sendResponse({ dataUrl });
+            });
+        } catch (e) { sendResponse({ error: String((e && e.message) || e) }); }
+        return true;
+    });
+
     chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         if (!msg || msg.type !== 'msb_bg_search' || !msg.query) return false;
         search(msg.query).then((r) => {
