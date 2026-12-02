@@ -1,20 +1,14 @@
 /* ============================================================
-   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v3.1.1
+   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v3.1.2
    Content script world:MAIN. Key diisi lewat POPUP (chrome.storage
    → bridge.js → postMessage) — berlaku di semua situs (Quizizz/
    Wayground, Extraordinary CBT, Moodle, Google Forms).
-   v3.1.1 RELIABILITY (dari log user "kadang bisa kadang enggak"):
-   1. Search divalidasi SW: hasil ASLI wajib ada marker (<h3>/
-      result__) — consent/captcha gak diterima jadi hasil; chain
-      gagal → retry sekali (900ms); timeout per-fetch 3.5s.
-   2. Cache jawaban DIPERTAHANKAN antar versi (dulu di-purge →
-      jawaban ilang pas refresh); cache gak bisa diterapkan →
-      dihapus & dijawab ulang (dulu instant fail).
-   3. Log deteksi di-dedupe + probe di-cache 5 dtk (dulu log 🧩
-      banjir 131 baris karena detect tiap 800ms di iframe).
-   4. Log jujur: "fase-1 KOSONG (engine diblok)" vs "ambigu", dan
-      nol-bukti bedain search-gagal vs emang-gak-ada-bukti.
-   Solver GOOGLE-ONLY berani + soal gambar (v3.1.0) tetap utuh.
+   v3.1.2 = v3.1.1 RELIABILITY + BING ENGINE KE-4:
+   Google → DuckDuckGo html → Bing → DuckDuckGo lite, semua
+   divalidasi marker hasil asli + retry sekali kalau gagal total.
+   Solver GOOGLE-ONLY berani + soal gambar (v3.1.0/3.1.1) tetap.
+   ⚠️ PASTIKAN POPUP & LOG MENUNJUKAN v3.1.2 — versi lama gak
+   punya validasi/retry/bing.
    ============================================================ */
 
 
@@ -501,7 +495,7 @@
         VERIFY_BELOW: 95,              // 👈 confidence di bawah ini → jawaban DIVERIFIKASI ulang sebelum diklik (v2.5.7: 90→95, hampir semua dicek)
         WEB_SEARCH: true,             // 🔎 v2.9.0 RAG: cari konteks di Google Search dulu → AI jawab BERBASIS HASIL PENCARIAN
         WEB_SEARCH_SNIPPETS: 6,       // 🔎 max hasil yang dikirim ke AI
-        WEB_SEARCH_TIMEOUT: 15000,   // 🩹 v3.1.1: chain + retry di SW butuh ruang    // 🔎 timeout total 1 pencarian (Google→DDG→lite)
+        WEB_SEARCH_TIMEOUT: 25000,   // 🩹 v3.1.2: 4 engine (Google→DDG→Bing→lite) + retry di SW butuh ruang (success jalannya 1-3 dtk; ini cuma batas gagal-total)    // 🔎 timeout total 1 pencarian (Google→DDG→lite)
         MATH_RE: /√|²|³|⁴|\^|\\sqrt|\\frac|\\times|\\div|π|∫|persamaan|sederhanakan|bentuk\s+sederhana|hasil\s+dari|hitunglah|tentukan\s+nilai|nilainya|penyelesaian|pangkat|pertidaksamaan|ketidaksamaan|akar|integral|turunan|derivat|diskon|bunga|\d+\s*[\+×÷x*/]\s*\d+|∪|∩|⊆|⊂|∈|∉|\{\s*\d|himpunan|irisan|gabungan|kulumbuhan|banyak\s+anggota|n\s*\(\s*[A-Z]/i,  // 🧮 v2.8.3 + himpunan (∪ ∩ ⊆ {1,2,3}, n(A), irisan/gabungan) — tanpa minus: rentang tahun 1945-1998 gak boleh salah-picu: rentang tahun 1945-1998 gak boleh salah-picu) v2.8.1: deteksi soal MATH → prompt khusus + verifikasi silang WAJIB
         GEMINI_QUALITY_FIRST: true,    // 🧠 v2.6.0: true = Gemini FLASH PENUH dulu (paling pintar, ~20/hari → auto turun ke flash-lite → Groq). false = hemat (flash-lite dulu)
         AI_MODE: 'groq',               // 🎛️ v2.6.2: DEFAULT 'groq' (Kayak versi lama: Groq dulu) — fallback pinter: Flash → Gemma 27B → lite. Bisa ganti di popup: quality/gemma/fast/groq
@@ -516,7 +510,7 @@
     /* CACHE VERSIONING: ganti logika jawaban = naikin ini → cache lama auto-dibuang
        (jawaban lama yang salah gak kepake lagi). Harus ikut versi script. */
     const CACHE_VER = 'msb-v3.1.1';   // 🗑️ prompt MCQ/vision berubah → semua ditanya ulang
-    const SCRIPT_VER = '3.1.1';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
+    const SCRIPT_VER = '3.1.2';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
 
     /* =========================================================================
        KUOTA / KEY STATE (MODE UNLIMITED)
@@ -960,7 +954,10 @@
                 const key = line.slice(0, 80).toLowerCase(); if (seen.has(key)) return; seen.add(key);
                 out.push(line);
             };
-            if (src === 'ddg' || src === 'lite') {
+            if (src === 'bing') {   // 🌐 v3.1.2: engine ke-4 — li.b_algo > h2 (judul) + .b_caption p (snippet)
+                doc.querySelectorAll('li.b_algo').forEach(li => push(li.querySelector('h2')?.textContent, li.querySelector('.b_caption p, .b_lineclamp2, p')?.textContent || li.innerText.slice(0, 380)));
+                if (!out.length) doc.querySelectorAll('h2 a').forEach(a => push(a.textContent, a.closest('li')?.innerText.slice(0, 380)));
+            } else if (src === 'ddg' || src === 'lite') {
                 const res = doc.querySelectorAll('.result, .web-result');
                 res.forEach(r => push(r.querySelector('.result__a')?.textContent, r.querySelector('.result__snippet')?.textContent));
                 if (!out.length) doc.querySelectorAll('td.result-snippet').forEach(td => { const a = td.closest('tr')?.previousElementSibling?.querySelector('.result-link'); push(a?.textContent, td.textContent); });

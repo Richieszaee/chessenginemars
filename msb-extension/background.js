@@ -1,4 +1,4 @@
-/* background.js — SERVICE WORKER (v2.9.0, diperkuat v3.1.1).
+/* background.js — SERVICE WORKER (v2.9.0, diperkuat v3.1.2).
    Tugas: WEB SEARCH RAG — fetch Google Search utk konteks soal +
    solver GOOGLE-ONLY. Service worker dgn host_permissions
    <all_urls> BEBAS CORS (beda dgn content script). Fallback:
@@ -17,7 +17,7 @@
     async function tryFetch(url) {
         try {
             const c = new AbortController();
-            const t = setTimeout(() => c.abort(), 3500);
+            const t = setTimeout(() => c.abort(), 3000);
             try {
                 const r = await fetch(url, { signal: c.signal });
                 if (!r.ok) return null;
@@ -30,6 +30,7 @@
     function looksReal(src, html) {   // 🩹 v3.1.1: wajib ada marker hasil beneran
         if (src === 'google') return /<h3[\s>]/i.test(html);
         if (src === 'ddg') return /result__/i.test(html);
+        if (src === 'bing') return /class="b_algo"/i.test(html);
         if (src === 'lite') return /result-link|result-snippet/i.test(html);
         return false;
     }
@@ -41,7 +42,10 @@
         // 2) DuckDuckGo html (keyless)
         const d = await tryFetch('https://html.duckduckgo.com/html/?q=' + q);
         if (d && looksReal('ddg', d)) return { src: 'ddg', html: d };
-        // 3) DuckDuckGo lite
+        // 3) Bing (engine ke-4, v3.1.2 — cadangan kalau Google & DDG diblok jaringan)
+        const b = await tryFetch('https://www.bing.com/search?q=' + q + '&setlang=id&cc=ID');
+        if (b && looksReal('bing', b)) return { src: 'bing', html: b };
+        // 4) DuckDuckGo lite
         const l = await tryFetch('https://lite.duckduckgo.com/lite/?q=' + q);
         if (l && looksReal('lite', l)) return { src: 'lite', html: l };
         return { src: 'none', html: '' };
