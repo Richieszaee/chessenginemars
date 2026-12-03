@@ -1,20 +1,22 @@
 /* ============================================================
-   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v3.7.1
+   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v3.8.0
    Content script world:MAIN. Key diisi lewat POPUP (chrome.storage
    → bridge.js → postMessage) — berlaku di semua situs (Quizizz/
    Wayground, Extraordinary CBT, Moodle, Google Forms).
-   v3.7.1 📊 PELAPOR NILAI & JAWABAN (dari snippet user): baca nilai
-   quiz ("8.00 out of 10.00" / "8,5 dari 10.00" / "7.5/10") → persen
-   + hitung BERAPA SOAL YG UDAH DIJAWAB. Bisa di-ON/OFF-kan:
-   popup "📊 ON/OFF pelapor nilai" / msb.toggleGrades() (persist).
-   Default OFF (aturan NOL notifikasi). ON → otomatis muncul di
-   halaman review/summary & tiap selesai run. Manual: msb.grades()
-   atau popup "📊 Nilai & jawaban" (hasil tampil + auto-copy).
-   🩹 FIX popup: laporan string (diag/grades) dulu dibuang popup
-   (cuma {ok:name}) → sekarang tampil + auto-copy.
-   Fitur utuh: GEMINI no-key (v3.7.0), konsensus AI, bypass-page,
-   shot-vision, X/C, fallback ⚠ semua tipe.
-   Test 81/81 PASS (pelapor nilai 11 baru).
+   v3.8.0 📊 POLLING AI (permintaan user: "dari pada tombol foto gak
+   guna, setiap aku teken itu abcd nya keliatan yang paling banyak
+   jawab"): tombol bola tengah diganti 📊 — tiap ditekan SEMUA AI
+   gratis divote BARENGAN (DuckAI + LLM7-Gemma + Pollinations-
+   gemini-flash-lite) + 1 suara bukti Google Search → tally a/b/c/d
+   (semua huruf + jumlah suara) DITAMPILKAN di halaman ±9 dtk,
+   🏆 = terbanyak → langsung dijawab. ≥2 suara = yakin ✓; 1 suara
+   = ⚠; nol = fallback terpanjang ⚠. Multi-huruf dinormalisasi
+   (a,c = c,a). Jawaban terbanyak (≥2) ke-cache (msb-poll).
+   Tombol C tetap bisa berenti; msb.poll() / popup "📊 Polling AI".
+   📸 shot-vision pindah ke popup + msb.shot().
+   Fitur utuh: GEMINI no-key, konsensus, bypass-page, pelapor nilai
+   (ON/OFF), X/C, fallback ⚠ semua tipe.
+   Test 90/90 PASS (polling 9 baru).
    ============================================================ */
 
 
@@ -517,7 +519,7 @@
     /* CACHE VERSIONING: ganti logika jawaban = naikin ini → cache lama auto-dibuang
        (jawaban lama yang salah gak kepake lagi). Harus ikut versi script. */
     const CACHE_VER = 'msb-v3.7.0';   // 🟣 v3.7.0: kandidat keyless ganti (Gemini-flash-lite & Gemma masuk) → jawaban era lama gak diputer ulang   // 🤝 v3.5.0: konsensus AI = mesin jawaban ganti (jawaban solo era lama gak diputar ulang)   // 🗑️ v3.2.6: mesin keyless GANTI TOTAL (roster duck.ai 2026 + Pollinations) → jawaban era lama (disimpan dgn conf tinggi tapi SALAH) dibuang semua — dulu 'jawabannya tetep salah' karena jawaban salah lama terus diputar ulang dari cache
-    const SCRIPT_VER = '3.7.1';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
+    const SCRIPT_VER = '3.8.0';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
 
     /* =========================================================================
        KUOTA / KEY STATE (MODE UNLIMITED)
@@ -1824,8 +1826,8 @@ return dataUrl;
         btnAnswer.addEventListener('click', async () => { if (container.dataset.dragged === '1') { container.dataset.dragged = '0'; return; } await runAll(); });
         const btnUndo = document.createElement('button'); btnUndo.id = 'msb-btn-undo'; btnUndo.className = 'msb-btn'; btnUndo.title = 'Hapus semua jawaban (undo)'; btnUndo.textContent = '↺';   // 🛡️ Trusted Types-safe
         btnUndo.addEventListener('click', () => { if (container.dataset.dragged === '1') { container.dataset.dragged = '0'; return; } undoAll(); });
-        const btnShot = document.createElement('button'); btnShot.id = 'msb-btn-shot'; btnShot.className = 'msb-btn'; btnShot.title = '📸 AI LIAT & JAWAB (screenshot halaman → AI vision)'; btnShot.textContent = '📸';   // 📸 v3.4.0 — Trusted Types-safe
-        btnShot.addEventListener('click', () => { if (container.dataset.dragged === '1') { container.dataset.dragged = '0'; return; } shotAnswer(); });
+        const btnShot = document.createElement('button'); btnShot.id = 'msb-btn-shot'; btnShot.className = 'msb-btn'; btnShot.title = '📊 Polling AI — abcd kebaca, terbanyak menang (screenshot pindah ke popup)'; btnShot.textContent = '📊';   // 📊 v3.8.0: tombol foto gak guna → polling AI (Trusted Types-safe)
+        btnShot.addEventListener('click', () => { if (container.dataset.dragged === '1') { container.dataset.dragged = '0'; return; } runPolling(); });
         container.addEventListener('contextmenu', (e) => { e.preventDefault(); e.stopPropagation(); });   // right-click di bola = jangan nembus ke anti-right-click site
         container.appendChild(btnAnswer); container.appendChild(btnShot); container.appendChild(btnUndo); root.appendChild(container); makeDraggable(container); restorePos(container); updateBadge();
     }
@@ -2433,6 +2435,106 @@ return dataUrl;
             return { error: 'Pollinations gagal' };
         } catch (e) { return { error: String((e && e.message) || e).slice(0, 80) }; }
     }
+    /* =========================================================================
+       📊 POLLING AI (v3.8.0) — permintaan user: "dari pada tombol foto gak
+       guna, setiap aku teken itu abcd nya keliatan yang paling banyak
+       jawab". Tombol 📸 diganti 📊: tiap ditekan, SEMUA AI gratis divote
+       barengan (DuckAI + LLM7-Gemma + Pollinations-Gemini-flash-lite) plus
+       1 suara dari bukti Google Search → tally di-tampilin di halaman
+       (a=0 b=2 c=1 …, 🏆 = paling banyak suara) → yang terbanyak dijawab
+       (≥2 suara = yakin ✓, 1 suara = ⚠). msb.poll() / popup 📊.
+       ========================================================================= */
+    function normVoteKey(ans) {
+        const s = String(Array.isArray(ans) ? ans.join(',') : (ans == null ? '' : ans)).toLowerCase().replace(/[,;]/g, ' ').replace(/[^\w\s]/g, '').replace(/\s+/g, ' ').trim();
+        return /^[a-h]( [a-h])*$/.test(s) ? s.split(' ').sort().join(',') : s;   // "a,c"="c,a"
+    }
+    async function searchVote(content) {
+        try {   // 1 suara dari bukti Google: TEPAT 1 opsi yang teksnya muncul di hasil
+            const txt = String(content.text || '').trim().substring(0, 160);
+            if (!txt || (content.images || []).length) return null;
+            const r = await bridgeSearch(txt);
+            const res = r && r.src && r.src !== 'none' ? parseSearchResults(r.html, r.src) : [];
+            if (!res.length) return null;
+            const body = norm(res.join('\n'));
+            const hits = (content.options || []).filter((o) => { const ot = norm(o.text); return ot.length >= 3 && body.includes(ot.substring(0, Math.min(60, ot.length))); }).slice(0, 6);
+            return hits.length === 1 ? hits[0].letter : null;
+        } catch (e) { return null; }
+    }
+    function tallyVotes(votes) {
+        const counts = {}, order = [];
+        votes.forEach((v) => { if (!counts[v.k]) { counts[v.k] = 0; order.push(v.k); } counts[v.k]++; });
+        let winner = null, best = 0;
+        for (const k of order) if (counts[k] > best) { best = counts[k]; winner = k; }   // seri → yang datang duluan (AI tercepat)
+        return { counts, order, winner, best, total: votes.length };
+    }
+    function pollOverlayText(t, content) {
+        const isSingleMC = content.typeInfo && content.typeInfo.type === 'radio' && !content.typeInfo.multi;
+        const letters = isSingleMC ? (content.options || []).map((o) => o.letter) : [];
+        const keys = [...new Set([...letters, ...t.order])];
+        const lines = ['📊 Polling AI — ' + t.total + ' suara'];
+        for (const k of keys) lines.push(k + ' = ' + (t.counts[k] || 0) + (k === t.winner ? '  ← 🏆 paling banyak' : ''));
+        if (!t.winner) lines.push('— gak ada yang menang (semua gagal/beda semua) → fallback ⚠');
+        return lines.join('\n');
+    }
+    async function pollQuestion(content) {
+        const KEYLESS = [ { n: 'DuckAI', f: askAIDuckAI }, { n: 'LLM7', f: askAILLM7 }, { n: 'Pollinations', f: askAIPollinations } ];
+        const isMulti = !!(content.typeInfo && (content.typeInfo.multi || content.typeInfo.type === 'checkbox'));
+        const jobs = KEYLESS.map((a) => (async () => { try { const r = await a.f(content); return (r && r.answer && !r.error) ? { by: a.n, raw: r.answer, k: normVoteKey(r.answer) } : null; } catch (e) { return null; } })());
+        const votes = (await Promise.all(jobs.concat([searchVote(content).then((L) => L ? { by: 'Search', raw: L, k: String(L).toLowerCase() } : null)]))).filter(Boolean);
+        const t = tallyVotes(votes);
+        let answer = null;
+        if (t.winner) {
+            const wv = votes.find((v) => v.k === t.winner);
+            if (isMulti) answer = Array.isArray(wv.raw) ? wv.raw.slice() : String(wv.raw).split(/[,;\s]+/).filter((l) => /^[a-h]$/i.test(l)).map((l) => l.toLowerCase());
+            else answer = String(wv.raw).trim();
+        }
+        const text = pollOverlayText(t, content);
+        log('📊 [Polling] ' + text.replace(/\n/g, ' | '));
+        return { answer, best: t.best, total: t.total, text };
+    }
+    function showPollOverlay(root, text) {
+        const el = document.createElement('div'); el.className = 'msb-poll';   // 🛡️ Trusted Types-safe (textContent)
+        el.style.cssText = 'position:relative;z-index:2147480000;margin:6px 0;padding:8px 10px;background:rgba(10,12,20,0.85);color:#eee;font:12px/1.6 ui-monospace,Menlo,monospace;border:1px solid rgba(77,163,255,0.5);border-radius:6px;white-space:pre-wrap;max-width:440px;pointer-events:none';
+        el.textContent = text;
+        (getQuestionTextEl(root) || root).appendChild(el);
+        setTimeout(() => { try { el.remove(); } catch (e) {} }, 9000);
+    }
+    async function runPolling() {
+        if (state.busy) { toast('Proses...', 1000); return; }
+        const qs = detectQuestions();
+        if (!qs.length) { toast('Gak ada soal ke-detect — buka halaman soal dulu', 3000); return; }
+        if (/\/mod\/quiz\/(review|summary)\.php/.test(location.href)) return runAll();   // review → panen
+        state.busy = true; state.stopRequested = false; state.lastSummary = [];
+        try {
+            const t0 = Date.now();
+            log('📊 === POLLING AI === ' + qs.length + ' soal — semua AI divote barengan, abcd terbanyak menang');
+            let ok = 0, warn = 0, fail = 0; const newAI = {};
+            for (let i = 0; i < qs.length; i++) {
+                if (state.stopRequested) { log('⏹ polling dihentikan user di soal ' + (i + 1)); break; }   // ⌨️ tombol C tetap jalan
+                const content = extractQuestionContent(qs[i]);
+                const poll = await pollQuestion(content);
+                showPollOverlay(qs[i].root, poll.text);
+                const hash = content.text ? hashQ(content.text) : null;
+                let ans = poll.answer;
+                if (!ans) {   // nol suara → fallback terpanjang (kayak runAll)
+                    if ((content.typeInfo.type === 'cloze' || content.typeInfo.type === 'matching') && (content.typeInfo.dropdowns || []).length) {
+                        ans = content.typeInfo.dropdowns.map((d) => d.idx + ': ' + ((d.options.slice().sort((a, b) => (b.text || '').length - (a.text || '').length)[0] || {}).text || '')).join('\n');
+                    } else if ((content.options || []).length) {
+                        ans = content.options.slice().sort((a, b) => (b.text || '').length - (a.text || '').length)[0].letter;
+                    }
+                }
+                if (ans && applyAnswer(qs[i].root, ans, content.typeInfo)) {
+                    if (poll.best >= 2) { addMark(qs[i].root, 'ok'); ok++; if (hash && CONFIG.AUTO_SAVE_AI) newAI[hash] = { answer: ans, votes: poll.best, source: 'msb-poll', confidence: 78, type: content.typeInfo.type, model: 'msb-poll', text: content.text.substring(0, 200), updatedAt: Date.now() }; }
+                    else if (poll.best === 1) { addMark(qs[i].root, 'warn'); warn++; }
+                    else { addMark(qs[i].root, 'warn'); warn++; }
+                } else { addMark(qs[i].root, 'fail'); fail++; }
+                state.lastSummary.push('[' + (i + 1) + '] ' + content.typeInfo.type + ' → 📊 ' + String(ans || '✗').replace(/\n/g, ' | ').substring(0, 40) + ' (' + poll.total + ' suara, terbanyak ' + (poll.best || 0) + ')');
+            }
+            if (Object.keys(newAI).length && CONFIG.AUTO_SAVE_AI) { const merged = { ...state.database, ...newAI, __ver: CACHE_VER }; if (await writeDB(state.blobId, merged)) state.database = merged; }
+            log('=== POLLING SELESAI === ' + ((Date.now() - t0) / 1000).toFixed(1) + ' dtk → ✓ ' + ok + ' · ⚠ ' + warn + ' · ✗ ' + fail);
+            toast('📊 Polling: ' + ok + ' paling-banyak-suara ✓ · ' + warn + ' tipis ⚠ · ' + fail + ' ✗', 3000);
+        } finally { state.busy = false; updateBadge(); }
+    }
     async function shotAnswer() {
         if (state.busy) { toast('Proses...', 1000); return; }
         const qs = detectQuestions();
@@ -2651,7 +2753,7 @@ return dataUrl;
                 const conf = result.confidence || 50; const lowConf = conf < CONFIG.MIN_AI_CONFIDENCE;
                 if (applyAnswer(root, result.answer, content.typeInfo)) { if (lowConf) { addMark(root, 'warn'); warn++; } else { addMark(root, hasImg ? 'img' : 'ok'); if (hasImg) imgOK++; else ok++; } }
                 else { addMark(root, 'fail'); fail++; }
-                if (CONFIG.AUTO_SAVE_AI && hash && !lowConf && /gemini|groq|pollinations|duckai|cerebras|github|openrouter|local|msb-page-leak|msb-harvest|msb-shot|msb-consensus/i.test(String(result.model || ''))) { newAI[hash] = { answer: result.answer, votes: 1, source: result.model || 'gemini', confidence: conf, type: content.typeInfo.type, model: result.model, text: content.text.substring(0, 200), updatedAt: Date.now() }; }   // 🗑️ v3.2.6: hanya jawaban AI/ensemble yang di-cache — search-only (google-only-f1/f2) gak dipercaya buat diputer ulang (sumber 'jawabannya tetep salah')
+                if (CONFIG.AUTO_SAVE_AI && hash && !lowConf && /gemini|groq|pollinations|duckai|cerebras|github|openrouter|local|msb-page-leak|msb-harvest|msb-shot|msb-consensus|msb-poll/i.test(String(result.model || ''))) { newAI[hash] = { answer: result.answer, votes: 1, source: result.model || 'gemini', confidence: conf, type: content.typeInfo.type, model: result.model, text: content.text.substring(0, 200), updatedAt: Date.now() }; }   // 🗑️ v3.2.6: hanya jawaban AI/ensemble yang di-cache — search-only (google-only-f1/f2) gak dipercaya buat diputer ulang (sumber 'jawabannya tetep salah')
             } else { addMark(root, 'fail'); fail++; }
             state.lastSummary.push('[' + (i + 1) + '] ' + content.typeInfo.type + (hasImg ? ' 🖼' : '') + ' → ' + (result && result.answer ? String(result.answer).replace(/\n/g, ' | ').substring(0, 40) : '✗ GAGAL') + ' (' + ((result && result.model) || '?') + ', conf ' + ((result && result.confidence) || '-') + ')' + (result && (result.confidence || 0) < 40 ? ' ⚠' : ''));   // 🩺 v3.2.6: riwayat jawaban per soal → Diag nunjukin SALAHNYA dari siapa
             if (i < qs.length - 1) await sleep(600);   // 🩹 v2.5.3: jeda antar soal — SPA butuh re-render, klik kilat bikin crash
@@ -2688,7 +2790,7 @@ return dataUrl;
     //   msb.useOpenRouter('key') / msb.usePollinations() / msb.useLocal() / msb.models()
     //   msb.testGemini() / msb.testGroq() / msb.testCerebras() / msb.testGithub() / msb.testPollinations() / msb.testLocal()
     window.msb = {
-        run: runAll, undo: undoAll, clearMarks: clearMarksOnly, toggle: toggleBall, harvest: harvestReview, shot: shotAnswer, stop: requestStop, grades: gradeReportStr, toggleGrades: toggleGradeReport,
+        run: runAll, undo: undoAll, clearMarks: clearMarksOnly, toggle: toggleBall, harvest: harvestReview, shot: shotAnswer, poll: runPolling, stop: requestStop, grades: gradeReportStr, toggleGrades: toggleGradeReport,
         useMode: (m) => {   // 🎛️ v2.6.1: pilih AI dari console — msb.useMode('quality'|'gemma'|'fast'|'groq')
             if (!['quality', 'gemma', 'fast', 'groq'].includes(m)) return 'mode gak dikenal: ' + m + ' (pilihan: quality/gemma/fast/groq)';
             CONFIG.AI_MODE = m; geminiModelCache = null; try { localStorage.setItem('msb_ai_mode', m); } catch (e) {}
