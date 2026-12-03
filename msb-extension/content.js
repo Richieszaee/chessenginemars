@@ -1,9 +1,9 @@
 /* ============================================================
-   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v4.0.0
+   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v4.0.1
    Content script world:MAIN. Key diisi lewat POPUP (chrome.storage
    → bridge.js → postMessage) — berlaku di semua situs (Quizizz/
    Wayground, Extraordinary CBT, Moodle, Google Forms).
-   v4.0.0 🟠 PUTER — LAST RESORT (permintaan user: "YAUDAH LAST
+   v4.0.1 🟠 PUTER — LAST RESORT (permintaan user: "YAUDAH LAST
    RESORT PUTER tapi ai nya tolong irit dan bagus, aku ada dulu"):
    1. IRIT: Puter DIPANGGIL HANYA kalau SEMUA jalur lain gagal
       (LocalMath → bypass-leak → cache → konsensus keyless → search/
@@ -20,7 +20,7 @@
       last-resort: N/120'; API msb.puter().
    Fitur utuh: auto-recovery Gemini/search (v3.9.0), polling AI,
    GEMINI no-key, konsensus, bypass-page, pelapor nilai, X/C.
-   Test 106/106 PASS (puter 7 baru).
+   Test 109/109 PASS (puter 10: + PUTER ONLY 3).
    ============================================================ */
 
 
@@ -526,7 +526,7 @@
     /* CACHE VERSIONING: ganti logika jawaban = naikin ini → cache lama auto-dibuang
        (jawaban lama yang salah gak kepake lagi). Harus ikut versi script. */
     const CACHE_VER = 'msb-v3.7.0';   // 🟣 v3.7.0: kandidat keyless ganti (Gemini-flash-lite & Gemma masuk) → jawaban era lama gak diputer ulang   // 🤝 v3.5.0: konsensus AI = mesin jawaban ganti (jawaban solo era lama gak diputar ulang)   // 🗑️ v3.2.6: mesin keyless GANTI TOTAL (roster duck.ai 2026 + Pollinations) → jawaban era lama (disimpan dgn conf tinggi tapi SALAH) dibuang semua — dulu 'jawabannya tetep salah' karena jawaban salah lama terus diputar ulang dari cache
-    const SCRIPT_VER = '4.0.0';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
+    const SCRIPT_VER = '4.0.1';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
 
     /* =========================================================================
        KUOTA / KEY STATE (MODE UNLIMITED)
@@ -2805,14 +2805,14 @@ return dataUrl;
             log('⚠️ 0 soal | MSB v' + SCRIPT_VER + ' | profile:', siteM ? 'match' : 'gak match', '| .que:', document.querySelectorAll('.que').length, '| id question-…:', document.querySelectorAll('[id^="question-"]').length, '| radio/checkbox:', document.querySelectorAll('input[type=radio],input[type=checkbox]').length, '→ klik 🩺 Diag di popup / msb.diag()');
             return;
         }
-        if (!geminiKeys().length && !CONFIG.GROQ_API_KEY && !CONFIG.OPENROUTER_API_KEY && !localAIReady() && CONFIG.AI_BACKEND !== 'google' && CONFIG.AI_BACKEND !== 'geminitab') toast('Gak ada backend → isi Groq key / Gemini key', 5000);   // 🩹 v3.0.1: mode GOOGLE-ONLY emang gak butuh key → jangan di-toast   // v2.5.8: gak nyesek mode Groq lagi
+        if (!geminiKeys().length && !CONFIG.GROQ_API_KEY && !CONFIG.OPENROUTER_API_KEY && !localAIReady() && CONFIG.AI_BACKEND !== 'google' && CONFIG.AI_BACKEND !== 'geminitab' && CONFIG.AI_BACKEND !== 'puter') toast('Gak ada backend → isi Groq key / Gemini key', 5000);   // 🩹 v3.0.1: mode GOOGLE-ONLY emang gak butuh key → jangan di-toast   // v2.5.8: gak nyesek mode Groq lagi
         state.busy = true; state.stopRequested = false; state.aiCallCount = 0;
         let ok = 0, fail = 0, warn = 0, imgOK = 0; const newAI = {};   // 🩹 v2.9.1: DI LUAR try — dulu di dalam try → setelah finally `ok is not defined` (error tiap selesai run)
         const noKey = !CONFIG.GROQ_API_KEY && !geminiKeys().length && !CONFIG.OPENROUTER_API_KEY && !CONFIG.CEREBRAS_API_KEY && !CONFIG.GITHUB_TOKEN && !localAIReady();   // 🌐 v3.0.0: gak ada key sama sekali → mode GOOGLE-ONLY
         const t0All = Date.now();   // 🩹 v3.6.0: DI LUAR try — dulu di dalam → log '=== SELESAI ===' (di luar finally) selalu crash 't0All is not defined' di akhir tiap run normal
         try {
         state.lastSummary = [];
-        log('=== MULAI v' + SCRIPT_VER + ' ===  Total soal:', qs.length, '| backend:', (CONFIG.AI_BACKEND === 'google' || noKey) ? '🌐 NO-KEY SMART (DuckAI + Gemma + GEMINI-flash-lite + search)' : CONFIG.AI_BACKEND, '| gemini keys:', geminiKeys().length, `(hidup: ${liveGeminiKeys().live.length})`, '| groq:', CONFIG.GROQ_API_KEY ? 'ADA' : 'kosong', '| openrouter:', CONFIG.OPENROUTER_API_KEY ? 'ada' : 'kosong', '| local:', localAIReady());
+        log('=== MULAI v' + SCRIPT_VER + ' ===  Total soal:', qs.length, '| backend:', (CONFIG.AI_BACKEND === 'google' || noKey) ? CONFIG.AI_BACKEND === 'puter' ? '🟠 PUTER ONLY (akun lo — irit 120/hari)' : '🌐 NO-KEY SMART (DuckAI + Gemma + GEMINI-flash-lite + search)' : CONFIG.AI_BACKEND, '| gemini keys:', geminiKeys().length, `(hidup: ${liveGeminiKeys().live.length})`, '| groq:', CONFIG.GROQ_API_KEY ? 'ADA' : 'kosong', '| openrouter:', CONFIG.OPENROUTER_API_KEY ? 'ada' : 'kosong', '| local:', localAIReady());
         if (CONFIG.GEMINI_API_KEY) await getGeminiModelCandidates();
         state.database = await readDB(state.blobId);
         const reviewMode = /\/mod\/quiz\/(review|summary)\.php/.test(location.href) || (!!document.querySelector('.que .rightanswer, .que .correctanswer') && !document.querySelector('.que input[type="radio"]:not([disabled]), .que input[type="checkbox"]:not([disabled]), .que select:not([disabled])'));   // 🔓 v3.3.0: halaman review (jawaban benar keliatan) → PANEN, bukan jawab
@@ -2841,8 +2841,9 @@ return dataUrl;
             const t0Q = Date.now();
             let result = null;
             if (CONFIG.AI_BACKEND === 'geminitab') result = await geminiTabSolve(content);   // 🖥️ v3.6.0: layar AI Google asli — tab kebuka & auto-tanya (bypass leak/cache di atas tetap jalan duluan)
+            else if (CONFIG.AI_BACKEND === 'puter') result = await puterLast(content);   // 🟠 v4.0.1 PUTER ONLY (user: 'mana puter only?'): akun Puter langsung jadi solver utama (bocor/cache di atas tetap duluan = irit); gagal → fallback ⚠
             else { result = goOnly ? await solveBySearch(content) : null; if (!result && !noKey) result = await askAI(content); }   // search gak yakin & ada key → AI lanjut (search gak bisa math/soal gambar)
-            if (!result) result = await puterLast(content);   // 🟠 v4.0.0 LAST RESORT: SEMUA gagal → Puter (irit: limit harian + gap)
+            if (!result && CONFIG.AI_BACKEND !== 'puter') result = await puterLast(content);   // 🟠 v4.0.0 LAST RESORT: SEMUA gagal → Puter (irit: limit harian + gap; PUTER ONLY gak dobel-call)
             if (Date.now() - t0Q > 12000) log('🐢 [' + (i + 1) + '/' + qs.length + '] LAMA ' + ((Date.now() - t0Q) / 1000).toFixed(1) + ' dtk — kirim log ini ke dev');   // ⏱ v3.2.4: keluhan 'lama' jadi TERUKUR
             if (!result && content.typeInfo && (content.typeInfo.type === 'radio' || content.typeInfo.type === 'div') && !content.typeInfo.multi && (content.options || []).length) {   // 🎲 v3.1.8 + 🆘 v3.2.7: fallback ⚠ utk SEMUA single MC (dulu keyless/gambar doang — dengan key semua AI gagal = ✗ terus tanpa jawaban)
                 const ho = content.options.slice().sort((a, b) => (b.text || '').length - (a.text || '').length)[0];
@@ -2877,7 +2878,7 @@ return dataUrl;
        ========================================================================= */
     async function init() {
         try { const m = localStorage.getItem('msb_ai_mode'); if (m && ['quality', 'gemma', 'fast', 'groq'].includes(m)) CONFIG.AI_MODE = m; } catch (e) {}
-        try { const b = localStorage.getItem('msb_backend'); if (b && ['google', 'auto', 'geminitab'].includes(b)) CONFIG.AI_BACKEND = b; } catch (e) {}   // 🌐 v3.0.0
+        try { const b = localStorage.getItem('msb_backend'); if (b && ['google', 'auto', 'geminitab', 'puter'].includes(b)) CONFIG.AI_BACKEND = b; } catch (e) {}   // 🌐 v3.0.0
         await waitForDOM(); injectStyles(); applyGoneClass(); build(); state.lastBody = document.body;   // applyGoneClass dulu → refresh pas mode hidden = gak ada flicker
         keyState = loadKeyState(); saveKeyState();
         state.blobId = localStorage.getItem(CONFIG.STORAGE_KEY); if (!state.blobId) { const id = await newBlob(); if (id) { state.blobId = id; localStorage.setItem(CONFIG.STORAGE_KEY, id); } }
@@ -2904,9 +2905,9 @@ return dataUrl;
             log('🎛️ Mode AI:', m); toast('🎛️ AI: ' + m, 1500); return 'mode AI = ' + m;
         },
         useBackend: (b) => {   // 🌐 v3.0.0: msb.useBackend('google') = jawab pakai Google Search doang TANPA api key / 'auto' = balik normal
-            if (!['google', 'auto', 'geminitab'].includes(b)) return 'backend gak dikenal (pilihan: google/auto/geminitab)';
+            if (!['google', 'auto', 'geminitab', 'puter'].includes(b)) return 'backend gak dikenal (pilihan: google/auto/geminitab/puter)';
             CONFIG.AI_BACKEND = b; try { localStorage.setItem('msb_backend', b); } catch (e) {}
-            log('🌐 Backend:', b === 'google' ? 'GOOGLE ONLY (tanpa api key — soal faktual)' : b === 'geminitab' ? '🖥️ LAYAR GEMINI (tab gemini.google.com asli — gratis akun Google; klik ▶ → buka & auto-jawab; klik lagi layar tetap)' : 'auto (AI dulu; tanpa key → google-only)');
+            log('🌐 Backend:', b === 'google' ? 'GOOGLE ONLY (tanpa api key — soal faktual)' : b === 'geminitab' ? '🖥️ LAYAR GEMINI (tab gemini.google.com asli — gratis akun Google; klik ▶ → buka & auto-jawab; klik lagi layar tetap)' : b === 'puter' ? '🟠 PUTER ONLY (akun Puter lo — pintar gpt-5.4-mini; irit 120/hari; bocor/cache/panen tetap dicheck dulu)' : 'auto (AI dulu; tanpa key → google-only)');
             toast('🌐 Backend: ' + b, 1500); return 'backend = ' + b;
         },
         addGeminiKey: (k) => {
