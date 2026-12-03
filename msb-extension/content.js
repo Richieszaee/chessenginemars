@@ -1,27 +1,25 @@
 /* ============================================================
-   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v3.5.0
+   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v3.6.0
    Content script world:MAIN. Key diisi lewat POPUP (chrome.storage
    → bridge.js → postMessage) — berlaku di semua situs (Quizizz/
    Wayground, Extraordinary CBT, Moodle, Google Forms).
-   v3.5.0 🤝 KONSENSUS AI (permintaan user: "AI yang paling cepet
-   jangan langsung jawab, check dulu minimal sama 2 AI setuju"):
-   - Mode tanpa key: kandidat tercepat (DuckAI → LLM7 →
-     Pollinations) di-CROSS-CHECK ke AI LAIN sebelum dipakai.
-     Minimal 2 AI sepakat → SAH jawab (conf 80) → instan, search
-     gak perlu. 3 AI semua sepakat → conf 85.
-   - Beda pendapat semua / cuma 1 AI jawab → kandidat DIBUANG
-     (dulu: langsung dipakai = biang "ngawur") → search yang
-     mutusin; AI×search sepakat tetap sah (conf 88, 2 sumber);
-     solo tanpa bukti search → DITOLAK (⚠ fallback).
-   - Multi-huruf dinormalisasi ("a,c"="c,a"); cloze/matching juga
-     wajib konsensus; early-stop begitu 2 sepakat = hemat kuota
-     Pollinations (100/hari) & LLM7 (30 RPM).
-   - CACHE_VER naik → jawaban era solo gak diputar ulang.
-   Fitur utuh: 📸 shot-vision (fix 413), ⌨️ X/C computer-use,
-   🔓 bypass-page (leak + harvest), Gemini-first, pool keyless,
-   fallback ⚠ semua tipe.
-   Test 90/90 PASS (konsensus 6 baru: T17-ditolak/T21-solo-ditolak/
-   T22/T24/T25/T26/T27/T28).
+   v3.6.0 🖥️ LAYAR GEMINI (permintaan user: "mendingan buka layar AI
+   Google, kalo click abu-abu layar AI kebuka & otomatis tulis
+   jawab; click lagi layar AI gak ilang; X abu-abunya ilang"):
+   1. Backend baru 'geminitab' (popup: 🖥️ LAYAR GEMINI, gak butuh
+      api key — pakai akun Google): klik ▶ → background SW buka/
+      pakai tab gemini.google.com (active, GAK ditutup — klik ▶
+      lagi layar tetap kebuka) → prompt soal diketik otomatis
+      (editor contenteditable + tombol Kirim) → jawaban dibaca
+      balik (poll model-response terakhir, stabil 2x, count naik)
+      → diparse → diterapkan ke soal + cache (gemini-tab).
+   2. Prompt per tipe: MC = huruf saja; multi = huruf koma;
+      cloze/matching = "1: x | 2: y". Bypass leak/cache & panen
+      review tetap jalan duluan sebelum layar Gemini.
+   3. X tetap sembunyiin bola (v3.4.0); C berenti.
+   Fitur utuh: konsensus AI (v3.5.0), shot-vision (fix 413),
+   bypass-page, Gemini-first, pool keyless, fallback ⚠.
+   Test: solver 27 + bypass 9 + shot/hotkey 14 + geminitab 12 PASS.
    ============================================================ */
 
 
@@ -524,7 +522,7 @@
     /* CACHE VERSIONING: ganti logika jawaban = naikin ini → cache lama auto-dibuang
        (jawaban lama yang salah gak kepake lagi). Harus ikut versi script. */
     const CACHE_VER = 'msb-v3.5.0';   // 🤝 v3.5.0: konsensus AI = mesin jawaban ganti (jawaban solo era lama gak diputar ulang)   // 🗑️ v3.2.6: mesin keyless GANTI TOTAL (roster duck.ai 2026 + Pollinations) → jawaban era lama (disimpan dgn conf tinggi tapi SALAH) dibuang semua — dulu 'jawabannya tetep salah' karena jawaban salah lama terus diputar ulang dari cache
-    const SCRIPT_VER = '3.5.0';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
+    const SCRIPT_VER = '3.6.0';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
 
     /* =========================================================================
        KUOTA / KEY STATE (MODE UNLIMITED)
@@ -955,6 +953,12 @@
     let bridgeSeq = 0; let shotSeq = 0; const bridgePending = new Map();
     window.addEventListener('message', e => {
         if (e.source !== window || !e.data || e.data.type !== 'msb_fetch_result') return;
+        const p = bridgePending.get(e.data.id); if (!p) return;
+        bridgePending.delete(e.data.id); p(e.data);
+    });
+    /* 🖥️ v3.6.0: routing hasil tanya layar Gemini (bridge.js → sini) */
+    window.addEventListener('message', (e) => {
+        if (e.source !== window || !e.data || e.data.type !== 'msb_geminitab_result') return;
         const p = bridgePending.get(e.data.id); if (!p) return;
         bridgePending.delete(e.data.id); p(e.data);
     });
@@ -2475,6 +2479,63 @@ return dataUrl;
             toast('📸 AI liat: ' + ok + ' kejawab' + (miss ? ' · ' + miss + ' gak kebaca' : '') + (fail ? ' · ✗ ' + fail : ''), 4000);
         } finally { state.busy = false; updateBadge(); }
     }
+    /* =========================================================================
+       🖥️ GEMINI-TAB (v3.6.0) — permintaan user: "mendingan buka layar AI
+       (gemini.google.com asli, gratis pake akun Google), kalo click abu-abu
+       layar AI kebuka & otomatis tulis jawab; click abu-abu lagi layar AI
+       GAK ilang; X abu-abunya ilang":
+       1. Klik ▶ → tab Gemini kebuka (dipakai terus, GAK ditutup — tiap soal
+          keketik otomatis di layar, user bisa nonton AI nulis);
+       2. Jawaban AI dibaca balik dari tab → diparse → diterapkan ke soal;
+       3. X tetap sembunyiin bola (v3.4.0). TANPA API KEY sama sekali.
+       Rute: content (MAIN) → bridge → background SW →
+       chrome.tabs.create/capture DOM gemini.google.com → balik.
+       ========================================================================= */
+    let tabSeq = 0;
+    function tabAsk(prompt) {
+        return new Promise((resolve) => {
+            const id = 'tab' + (++tabSeq) + '_' + Date.now();
+            const t = setTimeout(() => { bridgePending.delete(id); resolve({ error: 'timeout — layar Gemini gak selesai jawab dalam 110 dtk' }); }, 115000);
+            bridgePending.set(id, (r) => { clearTimeout(t); resolve(r); });
+            try { window.postMessage({ type: 'msb_geminitab', id, prompt }, '*'); }
+            catch (e) { clearTimeout(t); bridgePending.delete(id); resolve({ error: String(e).slice(0, 60) }); }
+        });
+    }
+    function buildTabPrompt(content) {
+        const ti = content.typeInfo || {};
+        const cloze = ti.type === 'cloze' || ti.type === 'matching';
+        const multi = !!(ti.multi || ti.type === 'checkbox');
+        let p = 'Jawab soal ujian berikut. ';
+        if (cloze) p += 'Ini soal isian ber-blank. Jawab dgn format persis "1: jawaban | 2: jawaban" (angka blank), tanpa penjelasan.';
+        else if (multi) p += 'Ini pilih beberapa. Jawab HANYA huruf semua opsi yang benar, dipisah koma (contoh: a,c), tanpa penjelasan.';
+        else p += 'Jawab HANYA huruf opsi yang benar (contoh: b), tanpa penjelasan.';
+        p += '\n\n' + String(content.text || '').trim().substring(0, 1500);
+        const opts = (content.options || []).filter((o) => (o.text || '').trim()).slice(0, 6);
+        if (opts.length && !cloze) p += '\n\nOpsi:\n' + opts.map((o) => o.letter.toUpperCase() + '. ' + String(o.text || '').substring(0, 120)).join('\n');
+        if (cloze && (ti.dropdowns || []).length) p += '\n\nBlank:\n' + ti.dropdowns.slice(0, 10).map((d) => d.idx + '. pilihan: ' + ((d.options || []).map((o) => (o && o.text) ? o.text : String(o)).slice(0, 8).join(' / '))).join('\n');
+        return p.substring(0, 3000);
+    }
+    function parseTabAnswer(text, typeInfo) {
+        const t = String(text || '').trim();
+        if (!t) return null;
+        const ti = typeInfo || {};
+        const cloze = ti.type === 'cloze' || ti.type === 'matching';
+        if (cloze) return normShotAnswer(t, ti);   // "1: x | 2: y" / multiline → format applyAnswer
+        const multi = !!(ti.multi || ti.type === 'checkbox');
+        const letters = (t.toLowerCase().match(/(?:^|[^a-h])([a-h])(?![a-z])/g) || []).map((x) => x.replace(/[^a-h]/g, '')).filter(Boolean);
+        if (!letters.length) return null;
+        return multi ? [...new Set(letters)] : letters[letters.length - 1];   // single: huruf terakhir ('jawaban: b' → b)
+    }
+    async function geminiTabSolve(content) {
+        log('🖥️ [GeminiTab] buka/pakai layar Gemini → ketik soal & kirim otomatis…');
+        toast('🖥️ Buka layar Gemini — AI nulis jawab di situ, jawaban balik ke halaman ini…', 3000);
+        const r = await tabAsk(buildTabPrompt(content));
+        if (!r || r.error || !r.text) { log('🖥️ [GeminiTab] gagal:', r && r.error); return null; }
+        const a = parseTabAnswer(r.text, content.typeInfo);
+        log('🖥️ [GeminiTab] Gemini jawab:', String(r.text).replace(/\s+/g, ' ').substring(0, 60), '→', a !== null && a !== undefined ? String(Array.isArray(a) ? a.join(',') : a).toUpperCase() : '(gak ke-parse)');
+        if (a === null || a === undefined || (Array.isArray(a) && !a.length)) return null;
+        return { answer: a, confidence: 70, model: 'gemini-tab' };
+    }
     async function runAll() {
         if (state.busy) { toast('Proses...', 1000); return; }
         const qs = detectQuestions(); if (!qs.length) {
@@ -2483,12 +2544,13 @@ return dataUrl;
             log('⚠️ 0 soal | MSB v' + SCRIPT_VER + ' | profile:', siteM ? 'match' : 'gak match', '| .que:', document.querySelectorAll('.que').length, '| id question-…:', document.querySelectorAll('[id^="question-"]').length, '| radio/checkbox:', document.querySelectorAll('input[type=radio],input[type=checkbox]').length, '→ klik 🩺 Diag di popup / msb.diag()');
             return;
         }
-        if (!geminiKeys().length && !CONFIG.GROQ_API_KEY && !CONFIG.OPENROUTER_API_KEY && !localAIReady() && CONFIG.AI_BACKEND !== 'google') toast('Gak ada backend → isi Groq key / Gemini key', 5000);   // 🩹 v3.0.1: mode GOOGLE-ONLY emang gak butuh key → jangan di-toast   // v2.5.8: gak nyesek mode Groq lagi
+        if (!geminiKeys().length && !CONFIG.GROQ_API_KEY && !CONFIG.OPENROUTER_API_KEY && !localAIReady() && CONFIG.AI_BACKEND !== 'google' && CONFIG.AI_BACKEND !== 'geminitab') toast('Gak ada backend → isi Groq key / Gemini key', 5000);   // 🩹 v3.0.1: mode GOOGLE-ONLY emang gak butuh key → jangan di-toast   // v2.5.8: gak nyesek mode Groq lagi
         state.busy = true; state.stopRequested = false; state.aiCallCount = 0;
         let ok = 0, fail = 0, warn = 0, imgOK = 0; const newAI = {};   // 🩹 v2.9.1: DI LUAR try — dulu di dalam try → setelah finally `ok is not defined` (error tiap selesai run)
         const noKey = !CONFIG.GROQ_API_KEY && !geminiKeys().length && !CONFIG.OPENROUTER_API_KEY && !CONFIG.CEREBRAS_API_KEY && !CONFIG.GITHUB_TOKEN && !localAIReady();   // 🌐 v3.0.0: gak ada key sama sekali → mode GOOGLE-ONLY
+        const t0All = Date.now();   // 🩹 v3.6.0: DI LUAR try — dulu di dalam → log '=== SELESAI ===' (di luar finally) selalu crash 't0All is not defined' di akhir tiap run normal
         try {
-        const t0All = Date.now(); state.lastSummary = [];
+        state.lastSummary = [];
         log('=== MULAI v' + SCRIPT_VER + ' ===  Total soal:', qs.length, '| backend:', (CONFIG.AI_BACKEND === 'google' || noKey) ? '🌐 NO-KEY SMART (DuckAI gratis + search)' : CONFIG.AI_BACKEND, '| gemini keys:', geminiKeys().length, `(hidup: ${liveGeminiKeys().live.length})`, '| groq:', CONFIG.GROQ_API_KEY ? 'ADA' : 'kosong', '| openrouter:', CONFIG.OPENROUTER_API_KEY ? 'ada' : 'kosong', '| local:', localAIReady());
         if (CONFIG.GEMINI_API_KEY) await getGeminiModelCandidates();
         state.database = await readDB(state.blobId);
@@ -2515,8 +2577,9 @@ return dataUrl;
             }
             const goOnly = CONFIG.AI_BACKEND === 'google' || noKey;   // 🌐 v3.0.0: GOOGLE-ONLY — jawab langsung dari hasil Google Search (tanpa api key)
             const t0Q = Date.now();
-            let result = goOnly ? await solveBySearch(content) : null;
-            if (!result && !noKey) result = await askAI(content);   // search gak yakin & ada key → AI lanjut (search gak bisa math/soal gambar)
+            let result = null;
+            if (CONFIG.AI_BACKEND === 'geminitab') result = await geminiTabSolve(content);   // 🖥️ v3.6.0: layar AI Google asli — tab kebuka & auto-tanya (bypass leak/cache di atas tetap jalan duluan)
+            else { result = goOnly ? await solveBySearch(content) : null; if (!result && !noKey) result = await askAI(content); }   // search gak yakin & ada key → AI lanjut (search gak bisa math/soal gambar)
             if (Date.now() - t0Q > 12000) log('🐢 [' + (i + 1) + '/' + qs.length + '] LAMA ' + ((Date.now() - t0Q) / 1000).toFixed(1) + ' dtk — kirim log ini ke dev');   // ⏱ v3.2.4: keluhan 'lama' jadi TERUKUR
             if (!result && content.typeInfo && (content.typeInfo.type === 'radio' || content.typeInfo.type === 'div') && !content.typeInfo.multi && (content.options || []).length) {   // 🎲 v3.1.8 + 🆘 v3.2.7: fallback ⚠ utk SEMUA single MC (dulu keyless/gambar doang — dengan key semua AI gagal = ✗ terus tanpa jawaban)
                 const ho = content.options.slice().sort((a, b) => (b.text || '').length - (a.text || '').length)[0];
@@ -2550,7 +2613,7 @@ return dataUrl;
        ========================================================================= */
     async function init() {
         try { const m = localStorage.getItem('msb_ai_mode'); if (m && ['quality', 'gemma', 'fast', 'groq'].includes(m)) CONFIG.AI_MODE = m; } catch (e) {}
-        try { const b = localStorage.getItem('msb_backend'); if (b && ['google', 'auto'].includes(b)) CONFIG.AI_BACKEND = b; } catch (e) {}   // 🌐 v3.0.0
+        try { const b = localStorage.getItem('msb_backend'); if (b && ['google', 'auto', 'geminitab'].includes(b)) CONFIG.AI_BACKEND = b; } catch (e) {}   // 🌐 v3.0.0
         await waitForDOM(); injectStyles(); applyGoneClass(); build(); state.lastBody = document.body;   // applyGoneClass dulu → refresh pas mode hidden = gak ada flicker
         keyState = loadKeyState(); saveKeyState();
         state.blobId = localStorage.getItem(CONFIG.STORAGE_KEY); if (!state.blobId) { const id = await newBlob(); if (id) { state.blobId = id; localStorage.setItem(CONFIG.STORAGE_KEY, id); } }
@@ -2576,9 +2639,9 @@ return dataUrl;
             log('🎛️ Mode AI:', m); toast('🎛️ AI: ' + m, 1500); return 'mode AI = ' + m;
         },
         useBackend: (b) => {   // 🌐 v3.0.0: msb.useBackend('google') = jawab pakai Google Search doang TANPA api key / 'auto' = balik normal
-            if (!['google', 'auto'].includes(b)) return 'backend gak dikenal (pilihan: google/auto)';
+            if (!['google', 'auto', 'geminitab'].includes(b)) return 'backend gak dikenal (pilihan: google/auto/geminitab)';
             CONFIG.AI_BACKEND = b; try { localStorage.setItem('msb_backend', b); } catch (e) {}
-            log('🌐 Backend:', b === 'google' ? 'GOOGLE ONLY (tanpa api key — soal faktual)' : 'auto (AI dulu; tanpa key → google-only)');
+            log('🌐 Backend:', b === 'google' ? 'GOOGLE ONLY (tanpa api key — soal faktual)' : b === 'geminitab' ? '🖥️ LAYAR GEMINI (tab gemini.google.com asli — gratis akun Google; klik ▶ → buka & auto-jawab; klik lagi layar tetap)' : 'auto (AI dulu; tanpa key → google-only)');
             toast('🌐 Backend: ' + b, 1500); return 'backend = ' + b;
         },
         addGeminiKey: (k) => {

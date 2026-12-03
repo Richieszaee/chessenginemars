@@ -90,6 +90,22 @@
         }
     });
 
+    /* ---- (2e) GEMINI-TAB relay (v3.6.0): layar AI Google asli — background
+       SW yang buka/pakai tab gemini.google.com (content script gak bisa
+       chrome.tabs) → prompt dikirim, jawaban dibalikin ke MAIN world. ---- */
+    window.addEventListener('message', (e) => {
+        if (e.source !== window || !e.data || e.data.type !== 'msb_geminitab') return;
+        const { id, prompt } = e.data;
+        try {
+            chrome.runtime.sendMessage({ type: 'msb_bg_geminitab', prompt }, (res) => {
+                if (chrome.runtime.lastError || !res) res = { error: (chrome.runtime.lastError && chrome.runtime.lastError.message) || 'SW gak jawab' };
+                try { window.postMessage({ type: 'msb_geminitab_result', id, text: res.text, error: res.error }, '*'); } catch (err) {}
+            });
+        } catch (err) {
+            try { window.postMessage({ type: 'msb_geminitab_result', id, error: String(err) }, '*'); } catch (e2) {}
+        }
+    });
+
     /* ---- (3) fallback inject buat Chrome jadul ---- */
     function tryInject() {
         try {

@@ -116,6 +116,77 @@
         return true;
     });
 
+    /* ---------- 🖥️ GEMINI-TAB DRIVER (v3.6.0): layar AI Google asli ----------
+       Buka/pakai tab gemini.google.com (GAK ditutup — "klik abu-abu lagi
+       layar AI gak ilang"), ketik prompt otomatis, kirim, bungkus jawaban.
+       chrome.scripting + host_permissions <all_urls> = boleh inject. ---------- */
+    function gemWait(ms) { return new Promise((r) => setTimeout(r, ms)); }
+    async function gemTabId() {
+        const tabs = await chrome.tabs.query({ url: 'https://gemini.google.com/*' });
+        if (tabs.length) return tabs[0].id;
+        const t = await chrome.tabs.create({ url: 'https://gemini.google.com/app', active: true });   // layar AI kebuka di depan
+        return t.id;
+    }
+    async function gemWaitComplete(tabId, deadline) {
+        for (;;) {
+            if (Date.now() > deadline) return false;
+            try { const t = await chrome.tabs.get(tabId); if (t.status === 'complete') return true; } catch (e) { return false; }
+            await gemWait(500);
+        }
+    }
+    async function gemExec(tabId, func, args) {
+        try {
+            const results = await chrome.scripting.executeScript({ target: { tabId }, world: 'MAIN', func, args: args || [] });
+            return results && results[0] && results[0].result;
+        } catch (e) { return null; }
+    }
+    function gemAskFn(promptText) {   // jalan di TAB Gemini (world MAIN)
+        const editor = document.querySelector('div.ql-editor[contenteditable="true"], rich-textarea [contenteditable="true"], [contenteditable="true"].textarea');
+        if (!editor) return { error: 'no-editor' };
+        editor.focus();
+        document.execCommand('insertText', false, promptText);
+        const btn = Array.from(document.querySelectorAll('button')).find((b) => /kirim|send/i.test(b.getAttribute('aria-label') || '') && !b.disabled);
+        if (btn) btn.click();
+        else editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+        return { sent: true };
+    }
+    function gemReadFn() {   // baca balikan model terakhir + status generating
+        const blocks = document.querySelectorAll('model-response, .model-response-text, message-content');
+        const last = blocks.length ? blocks[blocks.length - 1] : null;
+        return { count: blocks.length, text: last ? String(last.innerText || last.textContent || '').trim() : '', generating: !!document.querySelector('button[aria-label*="stop" i], .stop-button, [data-generating="true"]') };
+    }
+    async function driveGemini(prompt) {
+        const deadline = Date.now() + 115000;
+        let tabId;
+        try { tabId = await gemTabId(); } catch (e) { return { error: 'gak bisa buka tab Gemini: ' + String(e).slice(0, 60) }; }
+        if (!tabId) return { error: 'gak bisa buka tab Gemini' };
+        await gemWaitComplete(tabId, deadline);
+        await gemWait(1200);   // UI Gemini hydrate
+        const pre = await gemExec(tabId, gemReadFn, []);
+        const preCount = (pre && pre.count) || 0;
+        let sent = null;
+        for (let i = 0; i < 3 && !sent; i++) {
+            if (i) await gemWait(2000);
+            const r = await gemExec(tabId, gemAskFn, [prompt]);
+            if (r && r.sent) sent = true;
+        }
+        if (!sent) return { error: 'editor Gemini gak ketemu — buka tab Gemini & LOGIN pakai akun Google lo dulu, lalu klik ▶ lagi' };
+        let prev = '', stable = 0;
+        while (Date.now() < deadline) {
+            await gemWait(1600);
+            const r = await gemExec(tabId, gemReadFn, []);
+            if (!r) continue;
+            if (r.count > preCount && !r.generating && r.text && r.text === prev) { stable++; if (stable >= 2) return { ok: true, text: r.text }; }
+            else { stable = 0; if (r.text) prev = r.text; }
+        }
+        return { error: 'timeout — Gemini terlalu lama jawab (tab tetap kebuka — cek layarnya)' };
+    }
+    chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+        if (!msg || msg.type !== 'msb_bg_geminitab' || !msg.prompt) return false;
+        driveGemini(String(msg.prompt)).then((r) => sendResponse(r || { error: 'unknown' })).catch((e) => sendResponse({ error: String((e && e.message) || e) }));
+        return true;
+    });
+
     chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         if (!msg || msg.type !== 'msb_bg_search' || !msg.query) return false;
         search(msg.query).then((r) => {
