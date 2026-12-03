@@ -84,7 +84,7 @@ async function callMSB(fnName) {
         else if (typeof r === 'string') { show(r); try { await navigator.clipboard.writeText(r); show(r + '\n\n✅ Copy ke clipboard — paste ke chat'); } catch (e) {} }   // 🩺 v3.1.9: diag → tampil di popup + auto-copy
         else if (r && r.type) show(`Tipe: ${r.type} · opsi: ${r.options} · img: ${r.images}`);
         else if (fnName === 'inspect') show('Tidak ada soal terdeteksi di halaman ini');
-        else show({ run: '▶ Menjawab semua soal...', shot: '📸 Screenshot halaman → AI liat & jawab…', poll: '📊 Polling AI — semua AI divote, abcd terbanyak menang…', undo: '↺ Jawaban dihapus', toggle: '👁 Bola di-toggle', clearCache: '🗑️ Cache jawaban dikosongkan — soal ditanya ulang' }[fnName] || 'OK');
+        else show({ run: '▶ Menjawab semua soal...', shot: '📸 Screenshot halaman → AI liat & jawab…', poll: '📊 Polling AI — semua AI divote, abcd terbanyak menang…', undo: '↺ Jawaban dihapus', toggle: '👁 Bola di-toggle', clearCache: '🗑️ Cache jawaban dikosongkan — soal ditanya ulang', resetQuota: '🔄 Semua key & provider diaktifin lagi' }[fnName] || 'OK');
     } catch (e) {
         show('Gagal: ' + (e?.message || e) + ' (halaman sistem chrome:// gak bisa diinject)');
     }
@@ -100,3 +100,4 @@ document.getElementById('b-diag').addEventListener('click', () => callMSB('diag'
 document.getElementById('b-grades').addEventListener('click', () => callMSB('grades'));
 document.getElementById('b-gradetoggle').addEventListener('click', () => callMSB('toggleGrades'));
 document.getElementById('b-clrcache').addEventListener('click', () => callMSB('clearCache'));
+document.getElementById('b-reset').addEventListener('click', () => callMSB('resetQuota'));

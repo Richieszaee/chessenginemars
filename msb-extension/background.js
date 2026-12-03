@@ -37,17 +37,50 @@
         { id: 'ecosia', url: (q) => 'https://www.ecosia.org/search?q=' + q, ok: (h) => /result__title|data-test-id="result"/i.test(h) },
         { id: 'lite', url: (q) => 'https://lite.duckduckgo.com/lite/?q=' + q, ok: (h) => /result-link|result-snippet/i.test(h) }
     ];
+    /* ---------- 🔄 v3.9.0 RECOVERY + RE-DISCOVERY (user: "kalo exhausted
+       refresh aja atau dicari ulang lagi google nya biar unlimited") ----------
+       - Engine gagal 3x berturut-turut → cooldown 10 mnt (gak buang 3 dtk
+         timeout tiap query) → OTOMATIS dicoba lagi setelah itu (blok
+         Google/CAPTCHA biasanya sementara = "refresh aja").
+       - SEMUA engine gagal → CARI ULANG: kandidat engine baru (Brave, Yahoo,
+         SearXNG, MetaGer, Startpage) di-probe — yang jalan MASUK PERMANEN ke
+         rotasi → satu diblok, ganti lainnya = praktis unlimited. ---------- */
+    const engineFail = {};
+    const ENGINE_COOLDOWN_MS = 10 * 60 * 1000;
+    const DISCOVERY = [
+        { id: 'brave', url: (q) => 'https://search.brave.com/search?q=' + q, ok: (h) => /snippet[data-]|class="result/i.test(h) },
+        { id: 'yahoo', url: (q) => 'https://search.yahoo.com/search?p=' + q, ok: (h) => /class="algo|searchCenterMiddle/i.test(h) },
+        { id: 'searx', url: (q) => 'https://searx.be/search?q=' + q, ok: (h) => /class="result/i.test(h) },
+        { id: 'privau', url: (q) => 'https://priv.au/search?q=' + q, ok: (h) => /class="result|results-wrapper/i.test(h) },
+        { id: 'metager', url: (q) => 'https://metager.de/meta/meta.ger3?eingabe=' + q, ok: (h) => /class="result/i.test(h) },
+        { id: 'startpage', url: (q) => 'https://www.startpage.com/sp/search?query=' + q, ok: (h) => /class="result|w-gl__result/i.test(h) }
+    ];
+    async function discover(query) {
+        for (const e of DISCOVERY) {
+            if (ENGINES.some((x) => x.id === e.id)) continue;
+            const h = await tryFetch(e.url(query));
+            if (h && e.ok(h)) { ENGINES.push(e); lastGood = e.id; console.log('[MSB bg] 🔄 engine baru ketemu & masuk rotasi permanen:', e.id); return { src: e.id, html: h }; }
+        }
+        return null;
+    }
     async function search(query) {
         const q = encodeURIComponent(query.slice(0, 300));
-        let chain = ENGINES.slice();
+        const now = Date.now();
+        let chain = ENGINES.filter((e) => !(engineFail[e.id] && engineFail[e.id].until > now));   // engine yang lagi cooldown di-skip
+        if (!chain.length) chain = ENGINES.slice();   // semua ke-cooldown → coba semuanya lagi (recovery)
         if (lastGood) {
             const gi = chain.findIndex((e) => e.id === lastGood);
             if (gi > 0) chain = [chain[gi]].concat(chain.slice(0, gi), chain.slice(gi + 1));   // engine terakhir-sukses → depan
         }
         for (const e of chain) {
             const h = await tryFetch(e.url(q));
-            if (h && (!e.bad || !e.bad(h)) && e.ok(h)) { lastGood = e.id; return { src: e.id, html: h }; }
+            if (h && (!e.bad || !e.bad(h)) && e.ok(h)) { lastGood = e.id; delete engineFail[e.id]; return { src: e.id, html: h }; }
+            const f = engineFail[e.id] || (engineFail[e.id] = { n: 0, until: 0 });
+            f.n++;
+            if (f.n >= 3) { f.until = Date.now() + ENGINE_COOLDOWN_MS; console.log('[MSB bg] 🔄', e.id, 'gagal ' + f.n + 'x → istirahat 10 mnt (auto-dicoba lagi)'); }
         }
+        const d = await discover(query);   // 🔄 semua engine lama gagal → cari ulang engine baru
+        if (d) return d;
         return { src: 'none', html: '' };
     }
     /* ---------- 🤖 DUCK.AI (AI gratis tanpa key) ---------- */

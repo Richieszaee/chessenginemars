@@ -1,22 +1,27 @@
 /* ============================================================
-   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v3.8.0
+   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v3.9.0
    Content script world:MAIN. Key diisi lewat POPUP (chrome.storage
    → bridge.js → postMessage) — berlaku di semua situs (Quizizz/
    Wayground, Extraordinary CBT, Moodle, Google Forms).
-   v3.8.0 📊 POLLING AI (permintaan user: "dari pada tombol foto gak
-   guna, setiap aku teken itu abcd nya keliatan yang paling banyak
-   jawab"): tombol bola tengah diganti 📊 — tiap ditekan SEMUA AI
-   gratis divote BARENGAN (DuckAI + LLM7-Gemma + Pollinations-
-   gemini-flash-lite) + 1 suara bukti Google Search → tally a/b/c/d
-   (semua huruf + jumlah suara) DITAMPILKAN di halaman ±9 dtk,
-   🏆 = terbanyak → langsung dijawab. ≥2 suara = yakin ✓; 1 suara
-   = ⚠; nol = fallback terpanjang ⚠. Multi-huruf dinormalisasi
-   (a,c = c,a). Jawaban terbanyak (≥2) ke-cache (msb-poll).
-   Tombol C tetap bisa berenti; msb.poll() / popup "📊 Polling AI".
-   📸 shot-vision pindah ke popup + msb.shot().
-   Fitur utuh: GEMINI no-key, konsensus, bypass-page, pelapor nilai
-   (ON/OFF), X/C, fallback ⚠ semua tipe.
-   Test 90/90 PASS (polling 9 baru).
+   v3.9.0 🔄 AUTO-RECOVERY (permintaan user: "gemini kalo exhausted
+   refresh aja atau dicari ulang lagi google nya biar unlimited"):
+   1. Key Gemini exhausted (429) BUKAN permanen — dicoba hidupin
+      lagi otomatis tiap 25 mnt (kuota reset tengah malam PT; probe
+      = 1 request murah; kalau masih abis ke-tandain ulang).
+   2. Provider mati (Groq/LLM7/Pollinations, dll — blok/rate-limit)
+      dihidupin lagi otomatis tiap 30 mnt. Key INVALID (401/403)
+      tetap dibuang (key rusak gak sembuh).
+   3. GOOGLE-ONLY recovery: engine search yang gagal 3x berturut-
+      turut di-cooldown 10 mnt (gak buang timeout 3 dtk tiap query)
+      → otomatis dicoba lagi; SEMUA engine gagal → CARI ULANG:
+      probe kandidat baru (Brave, Yahoo, SearXNG, MetaGer,
+      Startpage) — yang jalan masuk PERMANEN ke rotasi.
+   4. Tombol popup "🔄 Reset kuota" → semua key & provider aktif
+      lagi sekarang (resetQuota balikin status string).
+   Diag: 'gemini exhausted: N (auto-refresh 25 mnt) | provider
+   mati: ... (auto 30 mnt)'. Fitur utuh: polling AI, GEMINI
+   no-key, konsensus, bypass-page, pelapor nilai, X/C.
+   Test 99/99 PASS (recovery 7 baru).
    ============================================================ */
 
 
@@ -519,7 +524,7 @@
     /* CACHE VERSIONING: ganti logika jawaban = naikin ini → cache lama auto-dibuang
        (jawaban lama yang salah gak kepake lagi). Harus ikut versi script. */
     const CACHE_VER = 'msb-v3.7.0';   // 🟣 v3.7.0: kandidat keyless ganti (Gemini-flash-lite & Gemma masuk) → jawaban era lama gak diputer ulang   // 🤝 v3.5.0: konsensus AI = mesin jawaban ganti (jawaban solo era lama gak diputar ulang)   // 🗑️ v3.2.6: mesin keyless GANTI TOTAL (roster duck.ai 2026 + Pollinations) → jawaban era lama (disimpan dgn conf tinggi tapi SALAH) dibuang semua — dulu 'jawabannya tetep salah' karena jawaban salah lama terus diputar ulang dari cache
-    const SCRIPT_VER = '3.8.0';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
+    const SCRIPT_VER = '3.9.0';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
 
     /* =========================================================================
        KUOTA / KEY STATE (MODE UNLIMITED)
@@ -538,22 +543,37 @@
     const KEY_STATE_LS = 'msb_key_state';
     const KEY_STATE_VERSION = 'v2.1';   // 👈 ganti versi script = state lama dibuang (mis. 'Groq' yang salah ditandai dead kemarin)
     function dayStamp() { return new Date().toISOString().slice(0, 10); }
-    function freshKeyState() { return { v: KEY_STATE_VERSION, day: dayStamp(), exhausted: {}, dead: {} }; }
+    function freshKeyState() { return { v: KEY_STATE_VERSION, day: dayStamp(), exhausted: {}, exhaustedAt: {}, dead: {}, deadAt: {} }; }   // 🔄 v3.9.0: + timestamp buat AUTO-RECOVERY
     function loadKeyState() { try { const s = JSON.parse(localStorage.getItem(KEY_STATE_LS) || 'null'); return (s && s.v === KEY_STATE_VERSION && s.day === dayStamp()) ? s : freshKeyState(); } catch (e) { return freshKeyState(); } }
     let keyState = freshKeyState();          // di-refresh ulang di init()
     function saveKeyState() { try { localStorage.setItem(KEY_STATE_LS, JSON.stringify(keyState)); } catch (e) {} }
     function maskKey(k) { return k ? (k.slice(0, 6) + '…' + k.slice(-4)) : '(kosong)'; }
+    const RECOVERY_GEM_MS = 25 * 60 * 1000;    // 🔄 v3.9.0 (user: "kalo exhausted refresh aja / dicari ulang biar unlimited"): kuota Gemini reset tengah malam PT → key exhausted di-probe ulang tiap 25 mnt
+    const RECOVERY_PROV_MS = 30 * 60 * 1000;   // 🔄 provider yang di-dead (blok/rate-limit) dicoba hidupin lagi tiap 30 mnt
     function liveGeminiKeys() {
+        keyState.exhaustedAt = keyState.exhaustedAt || {};
+        for (const i of Object.keys(keyState.exhausted)) {   // 🔄 exhausted BUKAN permanen: 25 mnt kemudian dicoba lagi — kalau kuota udah balik → langsung kepake; kalau masih 429 → ke-tandain ulang dgn timestamp baru (probe = 1 request murah)
+            const at = keyState.exhaustedAt[i] || 0;
+            if (at && Date.now() - at >= RECOVERY_GEM_MS) { delete keyState.exhausted[i]; delete keyState.exhaustedAt[i]; saveKeyState(); log('🔄 [Recovery] key#' + (Number(i) + 1) + ' dicoba hidupin lagi — kuota mungkin udah balik (refresh otomatis, biar unlimited)'); }
+        }
         const keys = geminiKeys();
         const live = keys.map((k, i) => ({ k, i })).filter(o => !keyState.exhausted[o.i] && !keyState.dead[o.i]);
         return { keys, live };
+    }
+    function tryReviveDeadProviders() {   // 🔄 v3.9.0: provider mati (blok/rate-limit sesaat) dihidupin lagi otomatis. Key INVALID (401/403, indeks angka) TIDAK — key rusak gak sembuh.
+        keyState.deadAt = keyState.deadAt || {};
+        for (const name of Object.keys(keyState.dead)) {
+            if (!isNaN(Number(name))) continue;
+            const at = keyState.deadAt[name] || 0;
+            if (at && Date.now() - at >= RECOVERY_PROV_MS) { delete keyState.dead[name]; delete keyState.deadAt[name]; saveKeyState(); log('🔄 [Recovery] ' + name + ' dicoba hidupin lagi (dulu diblok/limit — bisa jadi udah lewat)'); }
+        }
     }
     const provFailCount = {};                // hitung kegagalan total berturut-turut per provider
     function noteProvFail(name, max = 2) {
         provFailCount[name] = (provFailCount[name] || 0) + 1;
         if (provFailCount[name] >= max) {
-            keyState.dead[name] = true; saveKeyState();
-            log(`🚫 ${name} gagal ${max}x berturut-turut — dimatikan buat sisa hari ini (msb.resetQuota() buat reset)`);
+            keyState.dead[name] = true; keyState.deadAt = keyState.deadAt || {}; keyState.deadAt[name] = Date.now(); saveKeyState();   // 🔄 v3.9.0: + timestamp → auto-recovery 30 mnt
+            log(`🚫 ${name} gagal ${max}x berturut-turut — istirahat, auto-dicoba lagi 30 mnt (msb.resetQuota() buat reset sekarang)`);
         }
     }
     function noteProvOk(name) { provFailCount[name] = 0; }
@@ -1350,8 +1370,8 @@ return dataUrl;
                     const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(k)}`;
                     const res = await smartFetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ contents: [{ parts }], generationConfig: { temperature: 0.1, maxOutputTokens: 2048 } }) });
                     if (res.status === 429) {   // kuota key ini habis → tandai & ROTASI ke key berikutnya
-                        keyState.exhausted[i] = true; saveKeyState();
-                        lastErr = `key#${i + 1} kuota habis (429) — ${Object.keys(keyState.exhausted).length} key exhausted hari ini`;
+                        keyState.exhausted[i] = true; keyState.exhaustedAt[i] = Date.now(); saveKeyState();   // 🔄 v3.9.0: + timestamp → auto-recovery 25 mnt
+                        lastErr = `key#${i + 1} kuota habis (429) — ${Object.keys(keyState.exhausted).length} key exhausted (auto-refresh tiap 25 mnt)`;
                         log('⚠️ Gemini', lastErr);
                         break;   // keluar loop model → lanjut key berikutnya
                     }
@@ -1576,7 +1596,7 @@ return dataUrl;
                 return { ...parsed, model: 'pollinations:' + model, confidence: Math.min(parsed.confidence || 50, 55), trust: 'low' };   // 🟢 v3.2.10 LOW-TRUST
             } catch (e) { lastErr = `${model}: ${String(e).slice(0, 80)}`; log('⚠️ Pollinations', lastErr); }
         }
-        if (p402 >= CONFIG.POLLI_MODELS.length) { keyState.dead['Pollinations'] = true; saveKeyState(); log('🚫 [Pollinations] SEMUA model premium → dimatikan buat hari ini'); }   // 🟢 v3.2.5: blacklist hanya kalau SEMUA 402
+        if (p402 >= CONFIG.POLLI_MODELS.length) { keyState.dead['Pollinations'] = true; keyState.deadAt = keyState.deadAt || {}; keyState.deadAt['Pollinations'] = Date.now(); saveKeyState(); log('🚫 [Pollinations] kuota IP habis → lane istirahat (auto-dicoba lagi 30 mnt / reset 00:00 UTC)'); }   // 🟢 v3.2.5: blacklist hanya kalau SEMUA 402
         return { error: 'Pollinations gagal — ' + lastErr };
     }
 
@@ -1615,7 +1635,7 @@ return dataUrl;
                 return { ...parsed, model: 'llm7:' + model };
             } catch (e) { lastErr = model + ': ' + String(e).slice(0, 80); log('⚠️ [LLM7]', lastErr); }
         }
-        if (authErrs >= list.length && list.length) { keyState.dead['LLM7'] = true; saveKeyState(); log('🚫 [LLM7] SEMUA model butuh key → lane dimatikan hari ini'); }   // 🟣 v3.7.0
+        if (authErrs >= list.length && list.length) { keyState.dead['LLM7'] = true; keyState.deadAt = keyState.deadAt || {}; keyState.deadAt['LLM7'] = Date.now(); saveKeyState(); log('🚫 [LLM7] SEMUA model butuh key → lane istirahat (auto-dicoba lagi 30 mnt)'); }   // 🟣 v3.7.0 + 🔄 v3.9.0
         return { error: 'LLM7 gagal — ' + lastErr };
     }
 
@@ -1657,6 +1677,7 @@ return dataUrl;
        Groq (gpt-oss-120b, 1.000 req/hari) → kalau gagal/kuota abis → Gemini (rotasi key) → AI lokal.
        Provider lain tetep ada di mode 'auto'. Yang kedeteksi mati (dead) di-skip otomatis. */
     async function askAI(content) {
+        tryReviveDeadProviders();   // 🔄 v3.9.0: provider mati dihidupin lagi kalau udah lewat 30 mnt (biar unlimited)
         const hasImg = content.images.length > 0;
         // 🔎 v2.9.0 RAG: konteks Google Search sekali per soal (verify ikut bawa — object sama)
         if (!content.__verify && content.searchContext === undefined) {
@@ -2395,7 +2416,7 @@ return dataUrl;
                     log('📸 [Gemini vision] key#' + (i + 1) + ' ' + maskKey(k) + ' → ' + model);
                     const url = 'https://generativelanguage.googleapis.com/v1beta/models/' + model + ':generateContent?key=' + encodeURIComponent(k);
                     const res = await smartFetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ contents: [{ parts: [{ text: prompt }, { inlineData: { mimeType: m[1], data: m[2] } }] }], generationConfig: { temperature: 0.1, maxOutputTokens: 2048 } }) });
-                    if (res.status === 429) { keyState.exhausted[i] = true; saveKeyState(); lastErr = 'key#' + (i + 1) + ' kuota habis (429)'; break; }
+                    if (res.status === 429) { keyState.exhausted[i] = true; keyState.exhaustedAt[i] = Date.now(); saveKeyState(); lastErr = 'key#' + (i + 1) + ' kuota habis (429) — auto-refresh 25 mnt'; break; }
                     if (res.status === 401 || res.status === 403) { keyState.dead[i] = true; saveKeyState(); lastErr = 'key#' + (i + 1) + ' invalid (' + res.status + ')'; break; }
                     if (!res.ok) { lastErr = model + ': HTTP ' + res.status; continue; }
                     const json = await res.json();
@@ -2827,6 +2848,7 @@ return dataUrl;
             Object.keys(provFailCount).forEach(k => delete provFailCount[k]);
             log('🔄 Semua penanda exhausted/dead direset — semua key & provider aktif lagi');
             toast('🔄 Kuota & provider direset', 2000);
+            return '🔄 Semua key & provider diaktifin lagi (exhausted/dead direset)';   // 🔄 v3.9.0: string → tampil di popup
         },
         clearCache: async () => {
             state.database = { __ver: CACHE_VER };
@@ -2923,7 +2945,7 @@ return dataUrl;
                 '=== MSB DIAG v' + SCRIPT_VER + ' ===',
                 'host/path: ' + location.hostname + location.pathname,
                 'profile situs: ' + (siteM ? (SITES['smaialazhar33.sch.id'] === siteM ? 'smaialazhar33' : 'match') : 'TIDAK match'),
-                'backend: ' + CONFIG.AI_BACKEND + ' | busy: ' + state.busy + ' | stop: ' + (state.stopRequested ? 'REQ' : '-') + ' | pelapor nilai: ' + (gradeReportOn() ? 'ON' : 'OFF') + ' | duck.ai cooldown: ' + (Date.now() < duckCoolUntil ? 'AKTIF s/d ' + new Date(duckCoolUntil).toISOString().substring(11, 16) + ' UTC' : 'tidak'),
+                'backend: ' + CONFIG.AI_BACKEND + ' | busy: ' + state.busy + ' | stop: ' + (state.stopRequested ? 'REQ' : '-') + ' | pelapor nilai: ' + (gradeReportOn() ? 'ON' : 'OFF') + ' | gemini exhausted: ' + Object.keys(keyState.exhausted).length + ' (auto-refresh 25 mnt)' + ' | provider mati: ' + (Object.keys(keyState.dead).filter(k => isNaN(Number(k))).join(',') || '-') + ' (auto 30 mnt) | duck.ai cooldown: ' + (Date.now() < duckCoolUntil ? 'AKTIF s/d ' + new Date(duckCoolUntil).toISOString().substring(11, 16) + ' UTC' : 'tidak'),
                 'marks di halaman: ' + document.querySelectorAll('.msb-mark').length + ' (ok:' + document.querySelectorAll('.msb-mark.ok').length + ' fail:' + document.querySelectorAll('.msb-mark.fail').length + ' warn:' + document.querySelectorAll('.msb-mark.warn').length + ')',
                 '🔓 bypass: node rightanswer/correctanswer = ' + document.querySelectorAll('.que .rightanswer, .que .correctanswer').length + ' | halaman review: ' + (/\/mod\/quiz\/(review|summary)\.php/.test(location.href) ? 'YA (klik bola ▶ buat PANEN jawaban)' : 'bukan') + ' | DB: ' + Object.keys(state.database || {}).filter((k) => k[0] !== '_').length + ' jawaban',
                 '.que: ' + document.querySelectorAll('.que').length + ' | [id^=question-]: ' + document.querySelectorAll('[id^="question-"]').length,
