@@ -73,6 +73,7 @@ async function callMSB(fnName) {
                     if (name === 'inspect') return out && typeof out === 'object'
                         ? { type: out.typeInfo?.type, options: out.options?.length, images: out.images?.length, text: (out.text || '').slice(0, 120) }
                         : out;
+                    if (typeof out === 'string') return out;   // 🩹 v3.7.1: diag/grades/toggleGrades balikin STRING — dulu dibuang (cuma {ok:name}) → laporan gak pernah tampil di popup
                     return { ok: name };
                 } catch (e) { return { error: String(e) }; }
             },
@@ -95,4 +96,6 @@ document.getElementById('b-undo').addEventListener('click', () => { callMSB('und
 document.getElementById('b-toggle').addEventListener('click', () => { callMSB('toggle'); window.close(); });
 document.getElementById('b-insp').addEventListener('click', () => callMSB('inspect'));
 document.getElementById('b-diag').addEventListener('click', () => callMSB('diag'));
+document.getElementById('b-grades').addEventListener('click', () => callMSB('grades'));
+document.getElementById('b-gradetoggle').addEventListener('click', () => callMSB('toggleGrades'));
 document.getElementById('b-clrcache').addEventListener('click', () => callMSB('clearCache'));

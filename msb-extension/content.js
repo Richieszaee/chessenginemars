@@ -1,26 +1,20 @@
 /* ============================================================
-   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v3.7.0
+   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v3.7.1
    Content script world:MAIN. Key diisi lewat POPUP (chrome.storage
    → bridge.js → postMessage) — berlaku di semua situs (Quizizz/
    Wayground, Extraordinary CBT, Moodle, Google Forms).
-   v3.7.0 🟣 GEMINI NO-KEY (permintaan user: "bisa gak pake gemini
-   no api key" — tanpa buka tab, yang v3.6.x ditolak "gak gitu"):
-   1. Jalur keyless sekarang GEMINI dulu: Pollinations anonymous
-      dicoba 'gemini-flash-lite-3.1' (Gemini Google beneran, tanpa
-      key) SEBELUM 'openai' (GPT-6 Luna); gagal per-model → lanjut
-      otomatis (401/402 = kuota harian IP).
-   2. LLM7: model GOOGLE diprioritaskan (gemma4:31b — keluarga
-      Gemini; fallback gpt-oss:20b turbo). 401/403 per-MODEL gak
-      bunuh lane lagi (tier beda); lane mati hanya kalau SEMUA
-      model butuh key.
-   3. Chrome built-in Gemini Nano (LanguageModel API modern, tanpa
-      key, offline) didukung di askAILocal.
-   4. Bola abu-abu balik NORMAL (konsensus keyless di atas) — bukan
-      buka tab; opsi 🖥️ LAYAR GEMINI tetap ada di popup.
-   Konsensus v3.5.0 tetap: minimal 2 AI sepakat. Fitur utuh:
-   bypass-page, shot-vision, X/C, fallback ⚠ semua tipe.
-   CACHE_VER naik (kandidat ganti → cache lama gak diputer ulang).
-   Test 70/70 PASS.
+   v3.7.1 📊 PELAPOR NILAI & JAWABAN (dari snippet user): baca nilai
+   quiz ("8.00 out of 10.00" / "8,5 dari 10.00" / "7.5/10") → persen
+   + hitung BERAPA SOAL YG UDAH DIJAWAB. Bisa di-ON/OFF-kan:
+   popup "📊 ON/OFF pelapor nilai" / msb.toggleGrades() (persist).
+   Default OFF (aturan NOL notifikasi). ON → otomatis muncul di
+   halaman review/summary & tiap selesai run. Manual: msb.grades()
+   atau popup "📊 Nilai & jawaban" (hasil tampil + auto-copy).
+   🩹 FIX popup: laporan string (diag/grades) dulu dibuang popup
+   (cuma {ok:name}) → sekarang tampil + auto-copy.
+   Fitur utuh: GEMINI no-key (v3.7.0), konsensus AI, bypass-page,
+   shot-vision, X/C, fallback ⚠ semua tipe.
+   Test 81/81 PASS (pelapor nilai 11 baru).
    ============================================================ */
 
 
@@ -523,7 +517,7 @@
     /* CACHE VERSIONING: ganti logika jawaban = naikin ini → cache lama auto-dibuang
        (jawaban lama yang salah gak kepake lagi). Harus ikut versi script. */
     const CACHE_VER = 'msb-v3.7.0';   // 🟣 v3.7.0: kandidat keyless ganti (Gemini-flash-lite & Gemma masuk) → jawaban era lama gak diputer ulang   // 🤝 v3.5.0: konsensus AI = mesin jawaban ganti (jawaban solo era lama gak diputar ulang)   // 🗑️ v3.2.6: mesin keyless GANTI TOTAL (roster duck.ai 2026 + Pollinations) → jawaban era lama (disimpan dgn conf tinggi tapi SALAH) dibuang semua — dulu 'jawabannya tetep salah' karena jawaban salah lama terus diputar ulang dari cache
-    const SCRIPT_VER = '3.7.0';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
+    const SCRIPT_VER = '3.7.1';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
 
     /* =========================================================================
        KUOTA / KEY STATE (MODE UNLIMITED)
@@ -2539,6 +2533,63 @@ return dataUrl;
         if (a === null || a === undefined || (Array.isArray(a) && !a.length)) return null;
         return { answer: a, confidence: 70, model: 'gemini-tab' };
     }
+    /* =========================================================================
+       📊 PELAPOR NILAI & JAWABAN (v3.7.1) — dari snippet user (baca nilai quiz
+       "8.00 out of 10.00" → persen) + hitung BERAPA BANYAK soal yang udah
+       dijawab. Bisa di-ON/OFF-kan: msb.toggleGrades() atau popup "📊 Nilai &
+       jawaban" (persist di localStorage). Default OFF (aturan NOL notifikasi);
+       kalau ON → otomatis muncul di halaman review/summary + tiap selesai run.
+       Manual kapan aja: msb.grades().
+       ========================================================================= */
+    function gradeReportOn() { try { return localStorage.getItem('msb_grade_report') === '1'; } catch (e) { return false; } }
+    function toggleGradeReport() {
+        const on = !gradeReportOn();
+        try { localStorage.setItem('msb_grade_report', on ? '1' : '0'); } catch (e) {}
+        log(on ? '📊 Pelapor nilai & jawaban: ON — otomatis di halaman review/summary + tiap selesai run' : '📊 Pelapor nilai & jawaban: OFF');
+        toast(on ? '📊 Pelapor nilai: ON' : '📊 Pelapor nilai: OFF', 1500);
+        return on ? '📊 Pelapor nilai & jawaban: ON — otomatis di halaman review/summary & selesai run (msb.grades() buat lapor sekarang)' : '📊 Pelapor nilai & jawaban: OFF (msb.toggleGrades() lagi buat nyalain)';
+    }
+    function parseQuizGrade(root) {
+        const els = Array.from((root || document).querySelectorAll('.quizreviewsummary .grade, .quiz-review-summary .grade, table.quizreviewsummary .grade, .gradeoutof, [class*="grade"]'));
+        for (const el of els) {
+            const t = String(el.innerText !== undefined ? el.innerText : (el.textContent || '')).replace(/\s+/g, ' ').trim();
+            const m = t.match(/([\d.,]+)\s*(?:out of|of|dari|\/)\s*([\d.,]+)/i);   // "8.00 out of 10.00" / "8,5 dari 10.00" / "7.50/10.00"
+            if (m) {
+                const got = parseFloat(m[1].replace(',', '.')), max = parseFloat(m[2].replace(',', '.'));
+                if (isFinite(got) && isFinite(max) && max > 0) return { got, max, percent: Math.round(got / max * 10000) / 100, raw: t };
+            }
+        }
+        return null;
+    }
+    function countAnswered(root) {
+        const scope = root || document;
+        const ques = scope.querySelectorAll('.que, [id^="question-"]');
+        const list = ques.length ? Array.from(ques) : [scope];
+        let answered = 0, total = 0;
+        for (const q of list) {
+            total++;
+            const inputs = q.querySelectorAll('input[type="radio"], input[type="checkbox"], select, input[type="text"], input[type="number"], input[type="email"], textarea, [contenteditable="true"]');
+            let has = false;
+            for (const el of inputs) {
+                if (el.type === 'radio' || el.type === 'checkbox') { if (el.checked) { has = true; break; } }
+                else if (el.tagName === 'SELECT') { const o = el.selectedOptions && el.selectedOptions[0]; if (o && String(o.value || '').trim() && String(o.value) !== '0' || (o && String(o.textContent || '').trim() && String(o.value || '') !== '')) { has = true; break; } }   // review: select disabled tapi option terpilih tetap kehitung
+                else if (String(el.value || '').trim() || (el.isContentEditable && String(el.textContent || '').trim())) { has = true; break; }
+            }
+            if (has) answered++;
+        }
+        return { answered, total };
+    }
+    function gradeReportStr() {
+        const g = parseQuizGrade(document);
+        const c = countAnswered(document);
+        const lines = ['📊 === NILAI & JAWABAN ==='];
+        lines.push(g ? ('Nilai: ' + g.got + ' / ' + g.max + ' = ' + g.percent.toFixed(2) + '%') : 'Nilai: gak ketemu di halaman ini (bukan halaman skor/review)');
+        lines.push('Soal terjawab: ' + c.answered + ' dari ' + c.total);
+        const rep = lines.join('\n');
+        log(rep.replace(/\n/g, ' | '));
+        if (gradeReportOn()) toast('📊 ' + (g ? g.percent.toFixed(1) + '%' : 'nilai gak ketemu') + ' · jawab ' + c.answered + '/' + c.total, 3000);
+        return rep;
+    }
     async function runAll() {
         if (state.busy) { toast('Proses...', 1000); return; }
         const qs = detectQuestions(); if (!qs.length) {
@@ -2562,6 +2613,7 @@ return dataUrl;
             const hv = await harvestReview();
             log('📥 [Harvest] review terdeteksi — ' + hv.length + ' jawaban benar di-panen ke DB' + (hv.length ? ' → attempt berikutnya soal yang sama dijawab INSTAN 100% benar (🔓 bypass, tanpa AI)' : ''));
             toast(hv.length ? ('📥 ' + hv.length + ' jawaban benar di-panen — attempt berikutnya instan benar') : '📥 review terdeteksi, tapi gak ada jawaban yang kebaca', 4000);
+            if (gradeReportOn()) gradeReportStr();   // 📊 v3.7.1: nilai + jumlah terjawab di halaman review/summary
             return;
         }
         for (let i = 0; i < qs.length; i++) {
@@ -2609,6 +2661,7 @@ return dataUrl;
         log('=== SELESAI ===  total ' + ((Date.now() - t0All) / 1000).toFixed(1) + ' dtk (' + qs.length + ' soal)');
         let msg = `✓ ${ok}`; if (imgOK > 0) msg += ` · 👁 ${imgOK}`; if (warn > 0) msg += ` · ⚠ ${warn}`; if (fail > 0) msg += ` · ✗ ${fail}`;
         log('Hasil:', msg);   // v2.3.2: gak ada toast — hasil cuma di console + tanda di soal
+        if (gradeReportOn()) gradeReportStr();   // 📊 v3.7.1: nilai + jumlah terjawab tiap selesai run
     }
 
     /* =========================================================================
@@ -2635,7 +2688,7 @@ return dataUrl;
     //   msb.useOpenRouter('key') / msb.usePollinations() / msb.useLocal() / msb.models()
     //   msb.testGemini() / msb.testGroq() / msb.testCerebras() / msb.testGithub() / msb.testPollinations() / msb.testLocal()
     window.msb = {
-        run: runAll, undo: undoAll, clearMarks: clearMarksOnly, toggle: toggleBall, harvest: harvestReview, shot: shotAnswer, stop: requestStop,
+        run: runAll, undo: undoAll, clearMarks: clearMarksOnly, toggle: toggleBall, harvest: harvestReview, shot: shotAnswer, stop: requestStop, grades: gradeReportStr, toggleGrades: toggleGradeReport,
         useMode: (m) => {   // 🎛️ v2.6.1: pilih AI dari console — msb.useMode('quality'|'gemma'|'fast'|'groq')
             if (!['quality', 'gemma', 'fast', 'groq'].includes(m)) return 'mode gak dikenal: ' + m + ' (pilihan: quality/gemma/fast/groq)';
             CONFIG.AI_MODE = m; geminiModelCache = null; try { localStorage.setItem('msb_ai_mode', m); } catch (e) {}
@@ -2768,7 +2821,7 @@ return dataUrl;
                 '=== MSB DIAG v' + SCRIPT_VER + ' ===',
                 'host/path: ' + location.hostname + location.pathname,
                 'profile situs: ' + (siteM ? (SITES['smaialazhar33.sch.id'] === siteM ? 'smaialazhar33' : 'match') : 'TIDAK match'),
-                'backend: ' + CONFIG.AI_BACKEND + ' | busy: ' + state.busy + ' | stop: ' + (state.stopRequested ? 'REQ' : '-') + ' | duck.ai cooldown: ' + (Date.now() < duckCoolUntil ? 'AKTIF s/d ' + new Date(duckCoolUntil).toISOString().substring(11, 16) + ' UTC' : 'tidak'),
+                'backend: ' + CONFIG.AI_BACKEND + ' | busy: ' + state.busy + ' | stop: ' + (state.stopRequested ? 'REQ' : '-') + ' | pelapor nilai: ' + (gradeReportOn() ? 'ON' : 'OFF') + ' | duck.ai cooldown: ' + (Date.now() < duckCoolUntil ? 'AKTIF s/d ' + new Date(duckCoolUntil).toISOString().substring(11, 16) + ' UTC' : 'tidak'),
                 'marks di halaman: ' + document.querySelectorAll('.msb-mark').length + ' (ok:' + document.querySelectorAll('.msb-mark.ok').length + ' fail:' + document.querySelectorAll('.msb-mark.fail').length + ' warn:' + document.querySelectorAll('.msb-mark.warn').length + ')',
                 '🔓 bypass: node rightanswer/correctanswer = ' + document.querySelectorAll('.que .rightanswer, .que .correctanswer').length + ' | halaman review: ' + (/\/mod\/quiz\/(review|summary)\.php/.test(location.href) ? 'YA (klik bola ▶ buat PANEN jawaban)' : 'bukan') + ' | DB: ' + Object.keys(state.database || {}).filter((k) => k[0] !== '_').length + ' jawaban',
                 '.que: ' + document.querySelectorAll('.que').length + ' | [id^=question-]: ' + document.querySelectorAll('[id^="question-"]').length,
