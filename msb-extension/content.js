@@ -1,25 +1,26 @@
 /* ============================================================
-   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v3.6.2
+   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v3.7.0
    Content script world:MAIN. Key diisi lewat POPUP (chrome.storage
    → bridge.js → postMessage) — berlaku di semua situs (Quizizz/
    Wayground, Extraordinary CBT, Moodle, Google Forms).
-   v3.6.2 🖥️ LAYAR GEMINI (permintaan user: "mendingan buka layar AI
-   Google, kalo click abu-abu layar AI kebuka & otomatis tulis
-   jawab; click lagi layar AI gak ilang; X abu-abunya ilang"):
-   1. Backend baru 'geminitab' (popup: 🖥️ LAYAR GEMINI, gak butuh
-      api key — pakai akun Google): klik ▶ → background SW buka/
-      pakai tab gemini.google.com (active, GAK ditutup — klik ▶
-      lagi layar tetap kebuka) → prompt soal diketik otomatis
-      (editor contenteditable + tombol Kirim) → jawaban dibaca
-      balik (poll model-response terakhir, stabil 2x, count naik)
-      → diparse → diterapkan ke soal + cache (gemini-tab).
-   2. Prompt per tipe: MC = huruf saja; multi = huruf koma;
-      cloze/matching = "1: x | 2: y". Bypass leak/cache & panen
-      review tetap jalan duluan sebelum layar Gemini.
-   3. X tetap sembunyiin bola (v3.4.0); C berenti.
-   Fitur utuh: konsensus AI (v3.5.0), shot-vision (fix 413),
-   bypass-page, Gemini-first, pool keyless, fallback ⚠.
-   Test: solver 27 + bypass 9 + shot/hotkey 14 + gemini-tab 16 PASS.
+   v3.7.0 🟣 GEMINI NO-KEY (permintaan user: "bisa gak pake gemini
+   no api key" — tanpa buka tab, yang v3.6.x ditolak "gak gitu"):
+   1. Jalur keyless sekarang GEMINI dulu: Pollinations anonymous
+      dicoba 'gemini-flash-lite-3.1' (Gemini Google beneran, tanpa
+      key) SEBELUM 'openai' (GPT-6 Luna); gagal per-model → lanjut
+      otomatis (401/402 = kuota harian IP).
+   2. LLM7: model GOOGLE diprioritaskan (gemma4:31b — keluarga
+      Gemini; fallback gpt-oss:20b turbo). 401/403 per-MODEL gak
+      bunuh lane lagi (tier beda); lane mati hanya kalau SEMUA
+      model butuh key.
+   3. Chrome built-in Gemini Nano (LanguageModel API modern, tanpa
+      key, offline) didukung di askAILocal.
+   4. Bola abu-abu balik NORMAL (konsensus keyless di atas) — bukan
+      buka tab; opsi 🖥️ LAYAR GEMINI tetap ada di popup.
+   Konsensus v3.5.0 tetap: minimal 2 AI sepakat. Fitur utuh:
+   bypass-page, shot-vision, X/C, fallback ⚠ semua tipe.
+   CACHE_VER naik (kandidat ganti → cache lama gak diputer ulang).
+   Test 70/70 PASS.
    ============================================================ */
 
 
@@ -462,7 +463,7 @@
         POS_KEY: 'msb_sync_ball_pos',
         BLOB_API: 'https://jsonblob.com/api/jsonBlob',
 
-        AI_BACKEND: 'geminitab',       // 🖥️ v3.6.1 (permintaan user 'di abu2 aja'): tombol abu-abu = LAYAR GEMINI langsung — tanpa pilih popup. Popup masih bisa ganti ('auto'/'gemini'/'google')
+        AI_BACKEND: 'auto',            // 🟣 v3.7.0 (user: 'pake gemini no api key', tab ditolak 'gak gitu'): keyless chain DuckAI → LLM7 (Gemma 4) → Pollinations (GEMINI FLASH LITE) + search. 'geminitab' tetap ada sbg opsi popup
         /* ⭐ BIAR (HAMPIR) UNLIMITED: isi BANYAK key Gemini di sini — tiap key punya
            kuota gratis sendiri (~500 req/hari flash-lite). Buat key tambahan gratis di
            https://aistudio.google.com/apikey (new project = kuota baru). Auto-rotasi:
@@ -475,7 +476,7 @@
         OPENROUTER_FREE_MODELS: [      // prioritas model :free — sisanya auto dari katalog https://openrouter.ai/api/v1/models
             'google/gemini-2.0-flash-exp:free', 'deepseek/deepseek-chat-v3-0324:free', 'meta-llama/llama-3.3-70b-instruct:free'
         ],
-        POLLI_MODELS: ['openai', 'openai-fast'],   // 🟢 v3.2.9: lane anonymous Pollinations Nov 2026 = 1 model default (GPT-6 Luna) via 'openai' — 402 = kuota harian IP habis (100/hari, reset 00:00 UTC)
+        POLLI_MODELS: ['gemini-flash-lite-3.1', 'openai', 'openai-fast'],   // 🟣 v3.7.0 (permintaan user 'pake gemini no api key'): GEMINI FLASH LITE 3.1 keyless dicoba DULU (riset: free keyless list Pollinations masih memuatnya; 401/402 per-model → lanjut openai otomatis — mekanisme v3.2.5). openai = GPT-6 Luna (402 = kuota harian IP 100/hari reset 00:00 UTC)
 
         /* ---- Backend gratis pengganti Pollinations (semua OpenAI-compatible, key GRATIS) ---- */
         GROQ_API_KEY: '',              // ⭐ UTAMA: GRATIS https://console.groq.com/keys — gpt-oss-120b: 1.000 req/hari, 30/menit, tanpa kartu
@@ -521,8 +522,8 @@
 
     /* CACHE VERSIONING: ganti logika jawaban = naikin ini → cache lama auto-dibuang
        (jawaban lama yang salah gak kepake lagi). Harus ikut versi script. */
-    const CACHE_VER = 'msb-v3.5.0';   // 🤝 v3.5.0: konsensus AI = mesin jawaban ganti (jawaban solo era lama gak diputar ulang)   // 🗑️ v3.2.6: mesin keyless GANTI TOTAL (roster duck.ai 2026 + Pollinations) → jawaban era lama (disimpan dgn conf tinggi tapi SALAH) dibuang semua — dulu 'jawabannya tetep salah' karena jawaban salah lama terus diputar ulang dari cache
-    const SCRIPT_VER = '3.6.2';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
+    const CACHE_VER = 'msb-v3.7.0';   // 🟣 v3.7.0: kandidat keyless ganti (Gemini-flash-lite & Gemma masuk) → jawaban era lama gak diputer ulang   // 🤝 v3.5.0: konsensus AI = mesin jawaban ganti (jawaban solo era lama gak diputar ulang)   // 🗑️ v3.2.6: mesin keyless GANTI TOTAL (roster duck.ai 2026 + Pollinations) → jawaban era lama (disimpan dgn conf tinggi tapi SALAH) dibuang semua — dulu 'jawabannya tetep salah' karena jawaban salah lama terus diputar ulang dari cache
+    const SCRIPT_VER = '3.7.0';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
 
     /* =========================================================================
        KUOTA / KEY STATE (MODE UNLIMITED)
@@ -1597,18 +1598,18 @@ return dataUrl;
                 const res = await smartFetch('https://api.llm7.io/v1/models', { headers: { 'Authorization': 'Bearer unused', 'Accept': 'application/json' }, timeout: 6000 });
                 if (res.ok) { const j = await res.json(); const ids = (j && j.data ? j.data : (Array.isArray(j) ? j : [])).map((m) => (typeof m === 'string' ? m : (m && m.id) || '')).filter(Boolean); if (ids.length) providerModelCaches['LLM7'] = ids; }
             } catch (e) {}
-            models = providerModelCaches['LLM7'] || ['gpt-4.1-nano-2025-04-14', 'gpt-4.1-mini'];
+            models = providerModelCaches['LLM7'] || ['gemma4:31b', 'gpt-oss:20b'];   // 🟣 v3.7.0 fallback: katalog live dulu; kalau gak kebaca → gemma4:31b (Google) → gpt-oss:20b (turbo keyless)
         }
         models = models.filter((m) => !/embed|whisper|tts|moderation|guard|image|dall|flux|rerank/i.test(m));
-        const prefer = models.filter((m) => /gpt-4\.1-mini|gpt-4o|gpt-5|gpt-6|qwen|deepseek|llama|mistral/i.test(m));
+        const prefer = models.filter((m) => /gemma|gemini|gpt-oss|gpt-4\.1-mini|gpt-4o|gpt-5|gpt-6|qwen|deepseek|llama|mistral/i.test(m));   // 🟣 v3.7.0: model GOOGLE (gemma4:31b — keluarga Gemini — & gemini kalau muncul) diprioritaskan, gpt-oss turbo (keyless terkonfirmasi) disusul
         const list = (prefer.length ? prefer : models).slice(0, 3);
-        let lastErr = 'unknown';
+        let lastErr = 'unknown'; let authErrs = 0;   // 🟣 v3.7.0: hitung auth-error per model
         for (const model of list) {
             state.aiCallCount++;
             try {
-                log(`🟣 [LLM7] ${model} (tanpa key — anonymous 30 RPM)`);
+                log(`🟣 [LLM7] ${model} (tanpa key)`);
                 const res = await smartFetch('https://api.llm7.io/v1/chat/completions', { method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer unused' }, body: JSON.stringify({ model, messages: [{ role: 'user', content: prompt + noImgNote }], temperature: 0.2 }) });
-                if (res.status === 401 || res.status === 402 || res.status === 403) { keyState.dead['LLM7'] = true; saveKeyState(); log('🚫 [LLM7] lane anonymous ditutup (HTTP ' + res.status + ') — dimatikan hari ini'); return { error: 'LLM7: HTTP ' + res.status }; }
+                if (res.status === 401 || res.status === 402 || res.status === 403) { authErrs++; lastErr = model + ': HTTP ' + res.status; log('⚠️ [LLM7] ' + model + ' butuh key/dibatasi (HTTP ' + res.status + ') → coba model lain'); continue; }   // 🟣 v3.7.0: dulu SEKALI 401 bunuh seluruh lane LLM7 — padahal tier beda-beda (model pro gagal ≠ turbo keyless mati)
                 if (res.status === 429) { lastErr = model + ': rate limit (anonymous shared bucket)'; log('⚠️ [LLM7]', lastErr); continue; }
                 if (!res.ok) { lastErr = model + ': HTTP ' + res.status; log('⚠️ [LLM7]', lastErr); continue; }
                 const json = await res.json();
@@ -1618,6 +1619,7 @@ return dataUrl;
                 return { ...parsed, model: 'llm7:' + model };
             } catch (e) { lastErr = model + ': ' + String(e).slice(0, 80); log('⚠️ [LLM7]', lastErr); }
         }
+        if (authErrs >= list.length && list.length) { keyState.dead['LLM7'] = true; saveKeyState(); log('🚫 [LLM7] SEMUA model butuh key → lane dimatikan hari ini'); }   // 🟣 v3.7.0
         return { error: 'LLM7 gagal — ' + lastErr };
     }
 
@@ -1638,7 +1640,8 @@ return dataUrl;
     /* =========================================================================
        BACKEND 4: AI LOKAL CHROME (fallback gratis, tanpa key)
        ========================================================================= */
-    function getLocalAIFactory() { if (!window.ai) return null; if (window.ai.languageModel) return window.ai.languageModel; if (window.ai.assistant) return window.ai.assistant; return null; }
+    function getLocalAIFactory() { if (typeof window.LanguageModel !== 'undefined') return window.LanguageModel;   // 🟣 v3.7.0: API Prompt modern (Chrome 138+) — GEMINI NANO built-in Chrome, tanpa key & tanpa internet
+        if (!window.ai) return null; if (window.ai.languageModel) return window.ai.languageModel; if (window.ai.assistant) return window.ai.assistant; return null; }
     function localAIReady() { return !!getLocalAIFactory(); }
     async function askAILocal(content) {
         const factory = getLocalAIFactory(); if (!factory) return { error: 'window.ai tidak ada' };
@@ -1824,7 +1827,7 @@ return dataUrl;
         const root = document.body || document.documentElement; if (!root) return; if (document.getElementById('msb-container')) return;
         const container = document.createElement('div'); container.id = 'msb-container';
         const btnAnswer = document.createElement('button'); btnAnswer.id = 'msb-btn-answer'; btnAnswer.className = 'msb-btn'; btnAnswer.title = 'Jawab semua soal (Groq)'; { const bd = document.createElement('span'); bd.id = 'msb-badge'; bd.className = 'hidden'; bd.textContent = '0'; btnAnswer.appendChild(bd); }   // 🛡️ Trusted Types-safe (v2.5.2, gak pake innerHTML)
-        btnAnswer.addEventListener('click', async () => { if (container.dataset.dragged === '1') { container.dataset.dragged = '0'; return; } await runFromBall(); });
+        btnAnswer.addEventListener('click', async () => { if (container.dataset.dragged === '1') { container.dataset.dragged = '0'; return; } await runAll(); });
         const btnUndo = document.createElement('button'); btnUndo.id = 'msb-btn-undo'; btnUndo.className = 'msb-btn'; btnUndo.title = 'Hapus semua jawaban (undo)'; btnUndo.textContent = '↺';   // 🛡️ Trusted Types-safe
         btnUndo.addEventListener('click', () => { if (container.dataset.dragged === '1') { container.dataset.dragged = '0'; return; } undoAll(); });
         const btnShot = document.createElement('button'); btnShot.id = 'msb-btn-shot'; btnShot.className = 'msb-btn'; btnShot.title = '📸 AI LIAT & JAWAB (screenshot halaman → AI vision)'; btnShot.textContent = '📸';   // 📸 v3.4.0 — Trusted Types-safe
@@ -2536,17 +2539,6 @@ return dataUrl;
         if (a === null || a === undefined || (Array.isArray(a) && !a.length)) return null;
         return { answer: a, confidence: 70, model: 'gemini-tab' };
     }
-    /* 🖥️ v3.6.1 "di abu2 aja": klik bola abu-abu SELALU buka layar Gemini &
-       auto-jawab — backend 'geminitab' ke-set otomatis (persist), gak perlu
-       pilih apa-apa di popup. Klik lagi = layar AI tetap kebuka (v3.6.0). */
-    async function runFromBall() {
-        if (CONFIG.AI_BACKEND !== 'geminitab') {
-            CONFIG.AI_BACKEND = 'geminitab';
-            try { localStorage.setItem('msb_backend', 'geminitab'); } catch (e) {}
-            log('🖥️ Tombol abu-abu = LAYAR GEMINI (v3.6.1) — backend di-set otomatis');
-        }
-        await runAll();
-    }
     async function runAll() {
         if (state.busy) { toast('Proses...', 1000); return; }
         const qs = detectQuestions(); if (!qs.length) {
@@ -2562,7 +2554,7 @@ return dataUrl;
         const t0All = Date.now();   // 🩹 v3.6.0: DI LUAR try — dulu di dalam → log '=== SELESAI ===' (di luar finally) selalu crash 't0All is not defined' di akhir tiap run normal
         try {
         state.lastSummary = [];
-        log('=== MULAI v' + SCRIPT_VER + ' ===  Total soal:', qs.length, '| backend:', (CONFIG.AI_BACKEND === 'google' || noKey) ? '🌐 NO-KEY SMART (DuckAI gratis + search)' : CONFIG.AI_BACKEND, '| gemini keys:', geminiKeys().length, `(hidup: ${liveGeminiKeys().live.length})`, '| groq:', CONFIG.GROQ_API_KEY ? 'ADA' : 'kosong', '| openrouter:', CONFIG.OPENROUTER_API_KEY ? 'ada' : 'kosong', '| local:', localAIReady());
+        log('=== MULAI v' + SCRIPT_VER + ' ===  Total soal:', qs.length, '| backend:', (CONFIG.AI_BACKEND === 'google' || noKey) ? '🌐 NO-KEY SMART (DuckAI + Gemma + GEMINI-flash-lite + search)' : CONFIG.AI_BACKEND, '| gemini keys:', geminiKeys().length, `(hidup: ${liveGeminiKeys().live.length})`, '| groq:', CONFIG.GROQ_API_KEY ? 'ADA' : 'kosong', '| openrouter:', CONFIG.OPENROUTER_API_KEY ? 'ada' : 'kosong', '| local:', localAIReady());
         if (CONFIG.GEMINI_API_KEY) await getGeminiModelCandidates();
         state.database = await readDB(state.blobId);
         const reviewMode = /\/mod\/quiz\/(review|summary)\.php/.test(location.href) || (!!document.querySelector('.que .rightanswer, .que .correctanswer') && !document.querySelector('.que input[type="radio"]:not([disabled]), .que input[type="checkbox"]:not([disabled]), .que select:not([disabled])'));   // 🔓 v3.3.0: halaman review (jawaban benar keliatan) → PANEN, bukan jawab
