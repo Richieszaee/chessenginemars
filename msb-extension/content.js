@@ -1,27 +1,26 @@
 /* ============================================================
-   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v3.9.0
+   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v4.0.0
    Content script world:MAIN. Key diisi lewat POPUP (chrome.storage
    → bridge.js → postMessage) — berlaku di semua situs (Quizizz/
    Wayground, Extraordinary CBT, Moodle, Google Forms).
-   v3.9.0 🔄 AUTO-RECOVERY (permintaan user: "gemini kalo exhausted
-   refresh aja atau dicari ulang lagi google nya biar unlimited"):
-   1. Key Gemini exhausted (429) BUKAN permanen — dicoba hidupin
-      lagi otomatis tiap 25 mnt (kuota reset tengah malam PT; probe
-      = 1 request murah; kalau masih abis ke-tandain ulang).
-   2. Provider mati (Groq/LLM7/Pollinations, dll — blok/rate-limit)
-      dihidupin lagi otomatis tiap 30 mnt. Key INVALID (401/403)
-      tetap dibuang (key rusak gak sembuh).
-   3. GOOGLE-ONLY recovery: engine search yang gagal 3x berturut-
-      turut di-cooldown 10 mnt (gak buang timeout 3 dtk tiap query)
-      → otomatis dicoba lagi; SEMUA engine gagal → CARI ULANG:
-      probe kandidat baru (Brave, Yahoo, SearXNG, MetaGer,
-      Startpage) — yang jalan masuk PERMANEN ke rotasi.
-   4. Tombol popup "🔄 Reset kuota" → semua key & provider aktif
-      lagi sekarang (resetQuota balikin status string).
-   Diag: 'gemini exhausted: N (auto-refresh 25 mnt) | provider
-   mati: ... (auto 30 mnt)'. Fitur utuh: polling AI, GEMINI
-   no-key, konsensus, bypass-page, pelapor nilai, X/C.
-   Test 99/99 PASS (recovery 7 baru).
+   v4.0.0 🟠 PUTER — LAST RESORT (permintaan user: "YAUDAH LAST
+   RESORT PUTER tapi ai nya tolong irit dan bagus, aku ada dulu"):
+   1. IRIT: Puter DIPANGGIL HANYA kalau SEMUA jalur lain gagal
+      (LocalMath → bypass-leak → cache → konsensus keyless → search/
+      ensemble → semua key AI → Chrome lokal) + limit 120 panggilan/
+      hari (persist, reset ganti hari) + jeda min 1.2 dtk antar
+      panggilan + 1 request/soal (nol retry soal yang sama).
+   2. BAGUS: gpt-5.4-mini dulu (pintar & murah), gpt-5.4-nano
+      cadangan; normalize:true → format jawaban konsisten semua
+      provider; vision via URL asli kalau ada (dataURL → teks saja).
+   3. SDK js.puter.com/v2 di-inject sekali saat butuh; halaman CSP
+      ketat/jaringan blok → gagal cepat & graceful (run lanjut ke
+      fallback ⚠). Kena limit/auth → dead + auto-recovery 30 mnt.
+   4. AUTO_SAVE += puter (jawaban Puter ke-cache); Diag: 'puter
+      last-resort: N/120'; API msb.puter().
+   Fitur utuh: auto-recovery Gemini/search (v3.9.0), polling AI,
+   GEMINI no-key, konsensus, bypass-page, pelapor nilai, X/C.
+   Test 106/106 PASS (puter 7 baru).
    ============================================================ */
 
 
@@ -477,6 +476,9 @@
         OPENROUTER_FREE_MODELS: [      // prioritas model :free — sisanya auto dari katalog https://openrouter.ai/api/v1/models
             'google/gemini-2.0-flash-exp:free', 'deepseek/deepseek-chat-v3-0324:free', 'meta-llama/llama-3.3-70b-instruct:free'
         ],
+        PUTER_MODELS: ['gpt-5.4-mini', 'gpt-5.4-nano'],   // 🟠 v4.0.0 LAST RESORT (user: "YAUDAH LAST RESORT PUTER tapi ai nya irit dan bagus, aku ada dulu"): mini = bagus + murah kuota; nano cadangan (termurah). Via js.puter.com/v2 — user-pays/anonymous, tanpa key
+        PUTER_MAX_PER_DAY: 120,        // 🟠 IRIT: batas panggilan Puter per hari (persist, reset ganti hari) — cuma dipanggil kalau SEMUA jalur lain gagal
+        PUTER_MIN_GAP_MS: 1200,        // 🟠 IRIT: jeda minimal antar panggilan Puter (anti limit)
         POLLI_MODELS: ['gemini-flash-lite-3.1', 'openai', 'openai-fast'],   // 🟣 v3.7.0 (permintaan user 'pake gemini no api key'): GEMINI FLASH LITE 3.1 keyless dicoba DULU (riset: free keyless list Pollinations masih memuatnya; 401/402 per-model → lanjut openai otomatis — mekanisme v3.2.5). openai = GPT-6 Luna (402 = kuota harian IP 100/hari reset 00:00 UTC)
 
         /* ---- Backend gratis pengganti Pollinations (semua OpenAI-compatible, key GRATIS) ---- */
@@ -524,7 +526,7 @@
     /* CACHE VERSIONING: ganti logika jawaban = naikin ini → cache lama auto-dibuang
        (jawaban lama yang salah gak kepake lagi). Harus ikut versi script. */
     const CACHE_VER = 'msb-v3.7.0';   // 🟣 v3.7.0: kandidat keyless ganti (Gemini-flash-lite & Gemma masuk) → jawaban era lama gak diputer ulang   // 🤝 v3.5.0: konsensus AI = mesin jawaban ganti (jawaban solo era lama gak diputar ulang)   // 🗑️ v3.2.6: mesin keyless GANTI TOTAL (roster duck.ai 2026 + Pollinations) → jawaban era lama (disimpan dgn conf tinggi tapi SALAH) dibuang semua — dulu 'jawabannya tetep salah' karena jawaban salah lama terus diputar ulang dari cache
-    const SCRIPT_VER = '3.9.0';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
+    const SCRIPT_VER = '4.0.0';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
 
     /* =========================================================================
        KUOTA / KEY STATE (MODE UNLIMITED)
@@ -1754,11 +1756,11 @@ return dataUrl;
         let r = null;
         if (CONFIG.AI_BACKEND === 'gemini') {
             // paksa Gemini dulu untuk SEMUA soal
-            r = await tryGemini() || await tryGroq() || await tryCerebras() || await tryGithub() || await tryOpenRouter() || await tryPolli() || (await askAIDuckAI(content)) || await tryLocal();   // 🤖 v3.1.5: DuckAI gratis sbg penyelamat keyless
+            r = await tryGemini() || await tryGroq() || await tryCerebras() || await tryGithub() || await tryOpenRouter() || await tryPolli() || (await askAIDuckAI(content)) || await tryLocal() || (await puterLast(content));   // 🟠 v4.0.0: Puter = LAST RESORT paling belakang (error → null)   // 🤖 v3.1.5: DuckAI gratis sbg penyelamat keyless
         } else if (hasImg) {
-            r = await tryGemini() || await tryGroq() || await tryCerebras() || await tryGithub() || await tryOpenRouter() || await tryPolli() || (await askAIDuckAI(content)) || await tryLocal();   // 🤖 v3.1.5: DuckAI gratis sbg penyelamat keyless
+            r = await tryGemini() || await tryGroq() || await tryCerebras() || await tryGithub() || await tryOpenRouter() || await tryPolli() || (await askAIDuckAI(content)) || await tryLocal() || (await puterLast(content));   // 🟠 v4.0.0: Puter = LAST RESORT paling belakang (error → null)   // 🤖 v3.1.5: DuckAI gratis sbg penyelamat keyless
         } else {
-            r = await tryGemini() || await tryGroq() || await tryCerebras() || await tryGithub() || await tryOpenRouter() || await tryPolli() || (await askAIDuckAI(content)) || await tryLocal();   // 🤖 v3.1.5: DuckAI gratis sbg penyelamat keyless
+            r = await tryGemini() || await tryGroq() || await tryCerebras() || await tryGithub() || await tryOpenRouter() || await tryPolli() || (await askAIDuckAI(content)) || await tryLocal() || (await puterLast(content));   // 🟠 v4.0.0: Puter = LAST RESORT paling belakang (error → null)   // 🤖 v3.1.5: DuckAI gratis sbg penyelamat keyless
         }
         r = await maybeVerify(content, r);
         return r || { error: 'Semua backend gagal' };
@@ -2556,6 +2558,88 @@ return dataUrl;
             toast('📊 Polling: ' + ok + ' paling-banyak-suara ✓ · ' + warn + ' tipis ⚠ · ' + fail + ' ✗', 3000);
         } finally { state.busy = false; updateBadge(); }
     }
+    /* =========================================================================
+       🟠 PUTER — LAST RESORT (v4.0.0, permintaan user: "YAUDAH LAST RESORT
+       PUTER tapi ai nya tolong irit dan bagus, aku ada dulu"):
+       Dipanggil HANYA kalau SEMUA jalur lain gagal (LocalMath/bypass-leak/
+       cache/konsensus keyless/search/semua key AI/lokal) — dan dijaga biar
+       IRIT: batas 120 panggilan/hari (persist + reset ganti hari) + jeda
+       min 1.2 dtk antar panggilan. Model BAGUS & murah: gpt-5.4-mini
+       (gpt-5.4-nano cadangan), normalize:true → format jawaban konsisten.
+       Soal gambar: vision via URL asli kalau ada (http); dataURL → teks
+       saja (irit). SDK di-inject sekali (js.puter.com/v2); jaringan sekolah
+       yang blok puter → gagal cepat & graceful (error, run lanjut).
+       Diag: 'puter last-resort: N/120'. API: msb.puter().
+       ========================================================================= */
+    function puterUsage() {
+        try {
+            const today = dayStamp();
+            const u = JSON.parse(localStorage.getItem('msb_puter_usage') || 'null');
+            if (!u || u.day !== today) return { day: today, n: 0 };
+            return u;
+        } catch (e) { return { day: dayStamp(), n: 0 }; }
+    }
+    function puterCountInc() {
+        const u = puterUsage(); u.n++;
+        try { localStorage.setItem('msb_puter_usage', JSON.stringify(u)); } catch (e) {}
+        return u;
+    }
+    let lastPuterAt = 0;
+    function ensurePuter() {
+        return new Promise((resolve) => {
+            try {
+                if (window.puter && window.puter.ai && window.puter.ai.chat) return resolve(true);   // udah ada (mis. script lama)
+                if (document.getElementById('msb-puter-sdk')) {   // sedang di-load oleh panggilan lain
+                    let n = 0;
+                    const iv = setInterval(() => { if (++n > 40) { clearInterval(iv); return resolve(false); } if (window.puter && window.puter.ai) { clearInterval(iv); resolve(true); } }, 200);
+                    return;
+                }
+                const sc = document.createElement('script'); sc.id = 'msb-puter-sdk'; sc.src = 'https://js.puter.com/v2/';
+                const to = setTimeout(() => resolve(false), 9000);
+                sc.onload = () => { clearTimeout(to); resolve(!!(window.puter && window.puter.ai && window.puter.ai.chat)); };
+                sc.onerror = () => { clearTimeout(to); resolve(false); };
+                (document.head || document.documentElement).appendChild(sc);
+            } catch (e) { resolve(false); }
+        });
+    }
+    async function askAIPuter(content) {
+        if (keyState.dead['Puter']) return { error: 'Puter dihentikan (limit/auth) — auto-dicoba lagi 30 mnt' };
+        if (state.aiCallCount >= CONFIG.MAX_AI_CALLS) return { error: 'Batas AI call' };
+        const u = puterUsage();
+        if (u.n >= CONFIG.PUTER_MAX_PER_DAY) { log('🟠 [Puter] limit harian (irit) habis — ' + u.n + '/' + CONFIG.PUTER_MAX_PER_DAY + ' panggilan'); return { error: 'Puter limit harian habis (' + u.n + '/' + CONFIG.PUTER_MAX_PER_DAY + ')' }; }
+        const gap = CONFIG.PUTER_MIN_GAP_MS - (Date.now() - lastPuterAt);
+        if (gap > 0) await sleep(gap);
+        log('🟠 [Puter] LAST RESORT — semua jalur lain gagal → puter.ai (' + CONFIG.PUTER_MODELS[0] + ') [' + (u.n + 1) + '/' + CONFIG.PUTER_MAX_PER_DAY + ' hari ini]');
+        const okSdk = await ensurePuter();
+        if (!okSdk) { log('🟠 [Puter] SDK gak ke-load (CSP halaman/jaringan sekolah blok js.puter.com) — lanjut tanpa Puter'); return { error: 'puter: SDK gak ke-load' }; }
+        const prompt = buildPrompt(content);
+        const imgSrc = (content.images && content.images[0] && /^https?:/i.test(content.images[0].src || '')) ? content.images[0].src : null;
+        state.aiCallCount++;
+        for (const model of CONFIG.PUTER_MODELS) {
+            try {
+                lastPuterAt = Date.now();
+                const opts = { model, normalize: true };
+                const r = imgSrc ? await window.puter.ai.chat(prompt, imgSrc, opts) : await window.puter.ai.chat(prompt, opts);
+                let text = (r && r.message && typeof r.message.content === 'string') ? r.message.content
+                    : (r && r.message && Array.isArray(r.message.content)) ? r.message.content.filter((c) => c.type === 'text').map((c) => c.text || '').join('')
+                    : (typeof r === 'string') ? r : (r && r.error ? '' : String((r && r.text) || ''));
+                if (r && r.error) text = '';
+                if (!text || !String(text).trim()) { log('🟠 [Puter] ' + model + ' balikan kosong/error → coba model cadangan'); continue; }
+                puterCountInc();
+                log('🟠 [Puter] ' + model + ' jawab:', String(text).replace(/\s+/g, ' ').substring(0, 60));
+                const parsed = parseAIResponse(text, content && content.typeInfo); if (parsed.error) return parsed;
+                return { ...parsed, model: 'puter:' + model };
+            } catch (e) {
+                const msg = String((e && e.message) || e);
+                if (/usage|limit|quota|auth|credit|throttl/i.test(msg)) { keyState.dead['Puter'] = true; keyState.deadAt = keyState.deadAt || {}; keyState.deadAt['Puter'] = Date.now(); saveKeyState(); log('🟠 [Puter] kena limit/auth (' + msg.substring(0, 60) + ') → istirahat (auto-dicoba 30 mnt)'); return { error: 'puter: ' + msg.substring(0, 80) }; }
+                log('🟠 [Puter] ' + model + ' error: ' + msg.substring(0, 80) + ' → coba model cadangan');
+            }
+        }
+        return { error: 'puter: semua model gagal' };
+    }
+    async function puterLast(content) {   // 🟠 v4.0.0 wrapper: askAIPuter balikin {error} → null biar fallback heuristik tetap jalan (dulu error object dianggap result → ✗ GAGAL tanpa fallback)
+        try { const r = await askAIPuter(content); return (r && r.answer && !r.error) ? r : null; } catch (e) { return null; }
+    }
     async function shotAnswer() {
         if (state.busy) { toast('Proses...', 1000); return; }
         const qs = detectQuestions();
@@ -2758,6 +2842,7 @@ return dataUrl;
             let result = null;
             if (CONFIG.AI_BACKEND === 'geminitab') result = await geminiTabSolve(content);   // 🖥️ v3.6.0: layar AI Google asli — tab kebuka & auto-tanya (bypass leak/cache di atas tetap jalan duluan)
             else { result = goOnly ? await solveBySearch(content) : null; if (!result && !noKey) result = await askAI(content); }   // search gak yakin & ada key → AI lanjut (search gak bisa math/soal gambar)
+            if (!result) result = await puterLast(content);   // 🟠 v4.0.0 LAST RESORT: SEMUA gagal → Puter (irit: limit harian + gap)
             if (Date.now() - t0Q > 12000) log('🐢 [' + (i + 1) + '/' + qs.length + '] LAMA ' + ((Date.now() - t0Q) / 1000).toFixed(1) + ' dtk — kirim log ini ke dev');   // ⏱ v3.2.4: keluhan 'lama' jadi TERUKUR
             if (!result && content.typeInfo && (content.typeInfo.type === 'radio' || content.typeInfo.type === 'div') && !content.typeInfo.multi && (content.options || []).length) {   // 🎲 v3.1.8 + 🆘 v3.2.7: fallback ⚠ utk SEMUA single MC (dulu keyless/gambar doang — dengan key semua AI gagal = ✗ terus tanpa jawaban)
                 const ho = content.options.slice().sort((a, b) => (b.text || '').length - (a.text || '').length)[0];
@@ -2774,7 +2859,7 @@ return dataUrl;
                 const conf = result.confidence || 50; const lowConf = conf < CONFIG.MIN_AI_CONFIDENCE;
                 if (applyAnswer(root, result.answer, content.typeInfo)) { if (lowConf) { addMark(root, 'warn'); warn++; } else { addMark(root, hasImg ? 'img' : 'ok'); if (hasImg) imgOK++; else ok++; } }
                 else { addMark(root, 'fail'); fail++; }
-                if (CONFIG.AUTO_SAVE_AI && hash && !lowConf && /gemini|groq|pollinations|duckai|cerebras|github|openrouter|local|msb-page-leak|msb-harvest|msb-shot|msb-consensus|msb-poll/i.test(String(result.model || ''))) { newAI[hash] = { answer: result.answer, votes: 1, source: result.model || 'gemini', confidence: conf, type: content.typeInfo.type, model: result.model, text: content.text.substring(0, 200), updatedAt: Date.now() }; }   // 🗑️ v3.2.6: hanya jawaban AI/ensemble yang di-cache — search-only (google-only-f1/f2) gak dipercaya buat diputer ulang (sumber 'jawabannya tetep salah')
+                if (CONFIG.AUTO_SAVE_AI && hash && !lowConf && /gemini|groq|pollinations|duckai|cerebras|github|openrouter|local|msb-page-leak|msb-harvest|msb-shot|msb-consensus|msb-poll|puter/i.test(String(result.model || ''))) { newAI[hash] = { answer: result.answer, votes: 1, source: result.model || 'gemini', confidence: conf, type: content.typeInfo.type, model: result.model, text: content.text.substring(0, 200), updatedAt: Date.now() }; }   // 🗑️ v3.2.6: hanya jawaban AI/ensemble yang di-cache — search-only (google-only-f1/f2) gak dipercaya buat diputer ulang (sumber 'jawabannya tetep salah')
             } else { addMark(root, 'fail'); fail++; }
             state.lastSummary.push('[' + (i + 1) + '] ' + content.typeInfo.type + (hasImg ? ' 🖼' : '') + ' → ' + (result && result.answer ? String(result.answer).replace(/\n/g, ' | ').substring(0, 40) : '✗ GAGAL') + ' (' + ((result && result.model) || '?') + ', conf ' + ((result && result.confidence) || '-') + ')' + (result && (result.confidence || 0) < 40 ? ' ⚠' : ''));   // 🩺 v3.2.6: riwayat jawaban per soal → Diag nunjukin SALAHNYA dari siapa
             if (i < qs.length - 1) await sleep(600);   // 🩹 v2.5.3: jeda antar soal — SPA butuh re-render, klik kilat bikin crash
@@ -2811,7 +2896,8 @@ return dataUrl;
     //   msb.useOpenRouter('key') / msb.usePollinations() / msb.useLocal() / msb.models()
     //   msb.testGemini() / msb.testGroq() / msb.testCerebras() / msb.testGithub() / msb.testPollinations() / msb.testLocal()
     window.msb = {
-        run: runAll, undo: undoAll, clearMarks: clearMarksOnly, toggle: toggleBall, harvest: harvestReview, shot: shotAnswer, poll: runPolling, stop: requestStop, grades: gradeReportStr, toggleGrades: toggleGradeReport,
+        run: runAll, undo: undoAll, clearMarks: clearMarksOnly, toggle: toggleBall, harvest: harvestReview, shot: shotAnswer, poll: runPolling, stop: requestStop, puter: async () => { const q = detectQuestions()[0]; if (!q) { log('🟠 [Puter] gak ada soal ke-detect'); return '🟠 Gak ada soal ke-detect — buka halaman soal dulu'; } return await askAIPuter(extractQuestionContent(q)); },   // 🟠 v4.0.0: msb.puter() = jawab soal pertama via last-resort
+        grades: gradeReportStr, toggleGrades: toggleGradeReport,
         useMode: (m) => {   // 🎛️ v2.6.1: pilih AI dari console — msb.useMode('quality'|'gemma'|'fast'|'groq')
             if (!['quality', 'gemma', 'fast', 'groq'].includes(m)) return 'mode gak dikenal: ' + m + ' (pilihan: quality/gemma/fast/groq)';
             CONFIG.AI_MODE = m; geminiModelCache = null; try { localStorage.setItem('msb_ai_mode', m); } catch (e) {}
@@ -2945,7 +3031,7 @@ return dataUrl;
                 '=== MSB DIAG v' + SCRIPT_VER + ' ===',
                 'host/path: ' + location.hostname + location.pathname,
                 'profile situs: ' + (siteM ? (SITES['smaialazhar33.sch.id'] === siteM ? 'smaialazhar33' : 'match') : 'TIDAK match'),
-                'backend: ' + CONFIG.AI_BACKEND + ' | busy: ' + state.busy + ' | stop: ' + (state.stopRequested ? 'REQ' : '-') + ' | pelapor nilai: ' + (gradeReportOn() ? 'ON' : 'OFF') + ' | gemini exhausted: ' + Object.keys(keyState.exhausted).length + ' (auto-refresh 25 mnt)' + ' | provider mati: ' + (Object.keys(keyState.dead).filter(k => isNaN(Number(k))).join(',') || '-') + ' (auto 30 mnt) | duck.ai cooldown: ' + (Date.now() < duckCoolUntil ? 'AKTIF s/d ' + new Date(duckCoolUntil).toISOString().substring(11, 16) + ' UTC' : 'tidak'),
+                'backend: ' + CONFIG.AI_BACKEND + ' | busy: ' + state.busy + ' | stop: ' + (state.stopRequested ? 'REQ' : '-') + ' | pelapor nilai: ' + (gradeReportOn() ? 'ON' : 'OFF') + ' | gemini exhausted: ' + Object.keys(keyState.exhausted).length + ' (auto-refresh 25 mnt)' + ' | provider mati: ' + (Object.keys(keyState.dead).filter(k => isNaN(Number(k))).join(',') || '-') + ' (auto 30 mnt) | puter last-resort: ' + puterUsage().n + '/' + CONFIG.PUTER_MAX_PER_DAY + ' | duck.ai cooldown: ' + (Date.now() < duckCoolUntil ? 'AKTIF s/d ' + new Date(duckCoolUntil).toISOString().substring(11, 16) + ' UTC' : 'tidak'),
                 'marks di halaman: ' + document.querySelectorAll('.msb-mark').length + ' (ok:' + document.querySelectorAll('.msb-mark.ok').length + ' fail:' + document.querySelectorAll('.msb-mark.fail').length + ' warn:' + document.querySelectorAll('.msb-mark.warn').length + ')',
                 '🔓 bypass: node rightanswer/correctanswer = ' + document.querySelectorAll('.que .rightanswer, .que .correctanswer').length + ' | halaman review: ' + (/\/mod\/quiz\/(review|summary)\.php/.test(location.href) ? 'YA (klik bola ▶ buat PANEN jawaban)' : 'bukan') + ' | DB: ' + Object.keys(state.database || {}).filter((k) => k[0] !== '_').length + ' jawaban',
                 '.que: ' + document.querySelectorAll('.que').length + ' | [id^=question-]: ' + document.querySelectorAll('[id^="question-"]').length,
