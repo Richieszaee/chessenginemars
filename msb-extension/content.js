@@ -1,9 +1,9 @@
 /* ============================================================
-   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v3.6.0
+   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v3.6.1
    Content script world:MAIN. Key diisi lewat POPUP (chrome.storage
    → bridge.js → postMessage) — berlaku di semua situs (Quizizz/
    Wayground, Extraordinary CBT, Moodle, Google Forms).
-   v3.6.0 🖥️ LAYAR GEMINI (permintaan user: "mendingan buka layar AI
+   v3.6.1 🖥️ LAYAR GEMINI (permintaan user: "mendingan buka layar AI
    Google, kalo click abu-abu layar AI kebuka & otomatis tulis
    jawab; click lagi layar AI gak ilang; X abu-abunya ilang"):
    1. Backend baru 'geminitab' (popup: 🖥️ LAYAR GEMINI, gak butuh
@@ -19,7 +19,7 @@
    3. X tetap sembunyiin bola (v3.4.0); C berenti.
    Fitur utuh: konsensus AI (v3.5.0), shot-vision (fix 413),
    bypass-page, Gemini-first, pool keyless, fallback ⚠.
-   Test: solver 27 + bypass 9 + shot/hotkey 14 + geminitab 12 PASS.
+   Test: solver 27 + bypass 9 + shot/hotkey 14 + gemini-tab 16 PASS.
    ============================================================ */
 
 
@@ -462,7 +462,7 @@
         POS_KEY: 'msb_sync_ball_pos',
         BLOB_API: 'https://jsonblob.com/api/jsonBlob',
 
-        AI_BACKEND: 'groq',            // ⭐ 'groq' = GROQ UTAMA (fallback: Gemini → lokal) | 'auto' | 'gemini' | 'cerebras' | 'github' | 'openrouter' | 'pollinations' | 'local'
+        AI_BACKEND: 'geminitab',       // 🖥️ v3.6.1 (permintaan user 'di abu2 aja'): tombol abu-abu = LAYAR GEMINI langsung — tanpa pilih popup. Popup masih bisa ganti ('auto'/'gemini'/'google')
         /* ⭐ BIAR (HAMPIR) UNLIMITED: isi BANYAK key Gemini di sini — tiap key punya
            kuota gratis sendiri (~500 req/hari flash-lite). Buat key tambahan gratis di
            https://aistudio.google.com/apikey (new project = kuota baru). Auto-rotasi:
@@ -522,7 +522,7 @@
     /* CACHE VERSIONING: ganti logika jawaban = naikin ini → cache lama auto-dibuang
        (jawaban lama yang salah gak kepake lagi). Harus ikut versi script. */
     const CACHE_VER = 'msb-v3.5.0';   // 🤝 v3.5.0: konsensus AI = mesin jawaban ganti (jawaban solo era lama gak diputar ulang)   // 🗑️ v3.2.6: mesin keyless GANTI TOTAL (roster duck.ai 2026 + Pollinations) → jawaban era lama (disimpan dgn conf tinggi tapi SALAH) dibuang semua — dulu 'jawabannya tetep salah' karena jawaban salah lama terus diputar ulang dari cache
-    const SCRIPT_VER = '3.6.0';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
+    const SCRIPT_VER = '3.6.1';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
 
     /* =========================================================================
        KUOTA / KEY STATE (MODE UNLIMITED)
@@ -1824,7 +1824,7 @@ return dataUrl;
         const root = document.body || document.documentElement; if (!root) return; if (document.getElementById('msb-container')) return;
         const container = document.createElement('div'); container.id = 'msb-container';
         const btnAnswer = document.createElement('button'); btnAnswer.id = 'msb-btn-answer'; btnAnswer.className = 'msb-btn'; btnAnswer.title = 'Jawab semua soal (Groq)'; { const bd = document.createElement('span'); bd.id = 'msb-badge'; bd.className = 'hidden'; bd.textContent = '0'; btnAnswer.appendChild(bd); }   // 🛡️ Trusted Types-safe (v2.5.2, gak pake innerHTML)
-        btnAnswer.addEventListener('click', async () => { if (container.dataset.dragged === '1') { container.dataset.dragged = '0'; return; } await runAll(); });
+        btnAnswer.addEventListener('click', async () => { if (container.dataset.dragged === '1') { container.dataset.dragged = '0'; return; } await runFromBall(); });
         const btnUndo = document.createElement('button'); btnUndo.id = 'msb-btn-undo'; btnUndo.className = 'msb-btn'; btnUndo.title = 'Hapus semua jawaban (undo)'; btnUndo.textContent = '↺';   // 🛡️ Trusted Types-safe
         btnUndo.addEventListener('click', () => { if (container.dataset.dragged === '1') { container.dataset.dragged = '0'; return; } undoAll(); });
         const btnShot = document.createElement('button'); btnShot.id = 'msb-btn-shot'; btnShot.className = 'msb-btn'; btnShot.title = '📸 AI LIAT & JAWAB (screenshot halaman → AI vision)'; btnShot.textContent = '📸';   // 📸 v3.4.0 — Trusted Types-safe
@@ -2535,6 +2535,17 @@ return dataUrl;
         log('🖥️ [GeminiTab] Gemini jawab:', String(r.text).replace(/\s+/g, ' ').substring(0, 60), '→', a !== null && a !== undefined ? String(Array.isArray(a) ? a.join(',') : a).toUpperCase() : '(gak ke-parse)');
         if (a === null || a === undefined || (Array.isArray(a) && !a.length)) return null;
         return { answer: a, confidence: 70, model: 'gemini-tab' };
+    }
+    /* 🖥️ v3.6.1 "di abu2 aja": klik bola abu-abu SELALU buka layar Gemini &
+       auto-jawab — backend 'geminitab' ke-set otomatis (persist), gak perlu
+       pilih apa-apa di popup. Klik lagi = layar AI tetap kebuka (v3.6.0). */
+    async function runFromBall() {
+        if (CONFIG.AI_BACKEND !== 'geminitab') {
+            CONFIG.AI_BACKEND = 'geminitab';
+            try { localStorage.setItem('msb_backend', 'geminitab'); } catch (e) {}
+            log('🖥️ Tombol abu-abu = LAYAR GEMINI (v3.6.1) — backend di-set otomatis');
+        }
+        await runAll();
     }
     async function runAll() {
         if (state.busy) { toast('Proses...', 1000); return; }

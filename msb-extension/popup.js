@@ -44,7 +44,7 @@ if (modeSel) {
 /* ---------- SUMBER JAWABAN (AI / GOOGLE ONLY) ---------- */
 const backendSel = document.getElementById('ai-backend');
 if (backendSel) {
-    chrome.storage.local.get(['ai_backend'], (d) => { backendSel.value = d.ai_backend || 'auto'; });
+    chrome.storage.local.get(['ai_backend'], (d) => { backendSel.value = d.ai_backend || 'geminitab'; });
     backendSel.addEventListener('change', () => {
         chrome.storage.local.set({ ai_backend: backendSel.value }, () => {
             show(backendSel.value === 'geminitab' ? '🖥️ LAYAR GEMINI aktif — klik ▶ → tab gemini.google.com kebuka & AI otomatis nulis jawaban; klik ▶ lagi layar AI tetap kebuka (gak ditutup). Pertama kali: LOGIN dulu di tab Gemini.' : backendSel.value === 'google'
