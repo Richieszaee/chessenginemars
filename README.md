@@ -93,8 +93,15 @@ Reload the chess.com tab after installing or updating.
 
 ## Where it runs
 
-`/analysis`, `/play`, `/game`, `/play/computer`, `/game/computer`, bot games and finished games.
-If you want it on any chess.com page, turn on **Show on every page** in settings.
+`/analysis`, `/play`, `/game`, `/play/computer`, `/game/computer`, bot games, and finished games —
+including the event/tournament archive pages such as
+`/events/2026-fide-chess-world-championship/08/Gukesh_D-Sindarov_Javokhir`.
+
+On an archive page, step through the move list: every position you land on is analysed, so you can
+walk a whole game and see the best move, the eval and the move labels at each point. The footer says
+`review` there.
+
+If you want it on any other chess.com page, turn on **Show on every page** in settings.
 
 > The extension stays off rated human games by default — it is built for analysis boards and
 > games against bots. Using engine assistance in rated games breaks chess.com's fair-play rules.
@@ -127,6 +134,16 @@ python3 -m http.server 8080
 
 The preview stubs `chrome.*` and the engine, but runs the real `content.js`, `review.js` and
 `content.css`, so you can see every label without touching chess.com.
+
+## What's new in 2.5
+
+* **Works on finished-game / event pages.** The extension was hard-disabled on `/events/...`, so it
+  did nothing on game pages like the World Championship archive. Those paths are now supported, and
+  the same applies to `/live`, `/tournaments` and `/games` links.
+* **Turn detection is no longer fooled by hover.** chess.com reuses `.highlight` for the hovered
+  square as well as the last move, which could flip "White/Black to move". The specific last-move
+  hint class is preferred, and a marker is only trusted if that square really holds a piece.
+* **Board detection is more forgiving**, so it finds the board on archive layouts that wrap it.
 
 ## What's new in 2.4.1
 

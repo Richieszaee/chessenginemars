@@ -34,6 +34,7 @@
   let moveLog = [];             // labelled moves for the recent strip
   let hoverIdx = -1;
   let labelsLost = false;       // couldn't grade a move because we had no prior eval
+  let archivePage = false;      // finished-game / archive page (stepping through a score)
   let panel = null, bar = null, toastEl = null, toastTimer = 0;
   const MIN_DEPTH = 11;         // label once the new position has some depth
 
@@ -108,8 +109,12 @@
 
   // ---------- board reading ----------
   function boardEl() {
-    const cands = document.querySelectorAll('wc-chess-board, chess-board, #board-single, #board-play-computer, #board-vs-personalities, .board');
-    for (const b of cands) if (b.querySelector('.piece')) return b;
+    const cands = document.querySelectorAll(
+      'wc-chess-board, chess-board, #board-single, #board-play-computer, ' +
+      '#board-vs-personalities, .board, .board-layout-board, [class*="board"]');
+    for (const b of cands) {
+      if (b.querySelector('.piece')) return b;
+    }
     return null;
   }
   function sqOf(el) { for (const c of el.classList) { const m = /^square-(\d)(\d)$/.exec(c); if (m) return [+m[1] - 1, +m[2] - 1]; } return null; }
@@ -122,12 +127,21 @@
       g[7 - s[1]][s[0]] = t[0] === 'w' ? t[1].toUpperCase() : t[1]; n++;
     });
     if (n < 2) return null;
-    let turn = 'w';
-    for (const h of b.querySelectorAll('.highlight')) {
+    // ----.highlight is chess.com's last-move marker, but it is also used for
+    // hover / selected squares. Prefer the specific hint class and only accept a
+    // marker on a square that really holds a piece of the side that just moved.
+    let turn = null;
+    const marks = b.querySelectorAll('.highlight, .highlight-hint, [class*="last-move"]');
+    for (const h of marks) {
       const s = sqOf(h); if (!s) continue;
       const pc = g[7 - s[1]][s[0]];
-      if (pc) { turn = pc === pc.toUpperCase() ? 'b' : 'w'; break; }
+      if (!pc) continue;
+      const specific = h.classList.contains('highlight-hint') || /last-move/.test(h.className);
+      const t = pc === pc.toUpperCase() ? 'b' : 'w';
+      if (specific) { turn = t; break; }
+      if (turn === null) turn = t;
     }
+    if (turn === null) turn = 'w';
     const place = g.map((r) => { let o = '', e = 0; for (const c of r) { if (!c) e++; else { if (e) o += e; e = 0; o += c; } } return o + (e || ''); }).join('/');
     let cs = '';
     if (g[7][4] === 'K') { if (g[7][7] === 'R') cs += 'K'; if (g[7][0] === 'R') cs += 'Q'; }
@@ -171,6 +185,10 @@
     if (/^\/game\/(computer|bot)(\/|$)/.test(p)) return 'ok';
     if (/^\/play(\/|$)/.test(p)) return 'ok';
     if (/^\/game(\/|$)/.test(p)) return 'ok';
+    // finished games / archives — e.g. a World Championship game page at
+    // /events/2026-fide-chess-world-championship/08/Gukesh_D-Sindarov_Javokhir
+    // Arrows, eval and move labels all work here.
+    if (/^\/(events|live|tournaments?|games?)(\/|$)/.test(p)) return 'ok';
     return 'off';
   }
   function boardKey(fen) { return fen.split(' ').slice(0, 2).join(' '); }
@@ -683,7 +701,9 @@
 
     panel.querySelector('.bfm-foot').innerHTML =
       `<span class="bfm-dot"></span>${engineName || 'Stockfish 19'} · depth ${best.depth}` +
-      (nps ? ` · ${npsText(nps)}` : '') + (state === 'done' ? ' · ready' : ' · thinking');
+      (nps ? ` · ${npsText(nps)}` : '') + (state === 'done' ? ' · ready' : ' · thinking') +
+      (archivePage ? ' · <span title="Finished/archive game: step through the moves ' +
+        'and every position is analysed.">review</span>' : '');
   }
   function pvText(M) {
     // a short continuation, rendered in a tiny monospace line
@@ -808,6 +828,7 @@
   function tick() {
     const b = boardEl();
     const here = allowedHere();
+    archivePage = /^\/(events|live|tournaments?|games?)(\/|$)/.test(location.pathname);
     if (!b || !S.on || here !== 'ok' || document.visibilityState !== 'visible') {
       if (lastFen) stop();
       renderAll();

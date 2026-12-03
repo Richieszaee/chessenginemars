@@ -3,3 +3,5 @@ dist/
 # preview is a normal static page — no build step needed
 node_modules/
 .DS_Store
+# local jsdom test harness
+.devcheck/
