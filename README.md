@@ -135,6 +135,22 @@ python3 -m http.server 8080
 The preview stubs `chrome.*` and the engine, but runs the real `content.js`, `review.js` and
 `content.css`, so you can see every label without touching chess.com.
 
+## What's new in 2.5.1
+
+* **Arrows are no longer mirrored.** Orientation was taken from chess.com's option object, which on
+  archive pages reports the default while the board is actually drawn from White's view — so every
+  arrow was drawn flipped, and an `e7e5` push appeared as an arrow heading off the wrong way. The
+  board's own squares now decide the orientation (a-file left and rank 1 at the bottom, or the
+  reverse), with the old sources only as a fallback.
+* **The overlay is measured, not assumed.** `inset:0` stretched the arrow layer to the board
+  element, which includes coordinate gutters, so arrows drifted off the grid. The layer is now
+  pinned to the measured 8x8 area. Pieces are excluded from that measurement — they carry the same
+  `square-NN` class, and computing the union of occupied squares would shrink the overlay.
+* **Panel no longer lands on chess.com's sidebar.** It is placed into the free gap beside the board
+  on first render (and retried if the board appears later), moves to the left if that gap is on the
+  left, and only falls back to the lower-left corner when neither side has room. A position you
+  drag it to is still respected. The eval bar is likewise kept inside the board column.
+
 ## What's new in 2.5
 
 * **Works on finished-game / event pages.** The extension was hard-disabled on `/events/...`, so it

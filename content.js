@@ -176,7 +176,52 @@
     if (pageFen && legalFen(pageFen)) return pageFen;
     return domFen(b);
   }
-  function isFlipped(b) { return pageFlipped !== null ? pageFlipped : b.classList.contains('flipped'); }
+  // Orientation must come from how the board is actually painted, not from
+  // chess.com's option object: on archive/replay pages getOptions() reports the
+  // default while the board is drawn from White's view, which mirrored every
+  // arrow. A square's on-screen position is authoritative.
+  //
+  //   not flipped: a-file on the left, rank 1 at the bottom (a1 bottom-left)
+  //   flipped:     h-file on the left, rank 1 at the top    (a1 top-right)
+  function domFlipped(b) {
+    const br = b.getBoundingClientRect();
+    if (!br || br.width < 40) return undefined;
+    const midX = br.left + br.width / 2, midY = br.top + br.height / 2;
+    const els = b.querySelectorAll('[class*="square-"]');
+    let votesFlip = 0, votesNorm = 0;
+    for (let i = 0; i < els.length; i++) {
+      const s = sqOf(els[i]);
+      if (!s) continue;
+      const r = els[i].getBoundingClientRect();
+      if (!r || r.width < 2) continue;
+      const x = r.left + r.width / 2, y = r.top + r.height / 2;
+      const rightHalf = x > midX, bottomHalf = y > midY;
+      // file 0 (a-file) sits on the left when not flipped, on the right when flipped
+      if (s[0] === 0) { if (rightHalf) votesFlip++; else votesNorm++; }
+      else if (s[0] === 7) { if (rightHalf) votesNorm++; else votesFlip++; }
+      // rank 1 sits at the bottom when not flipped, at the top when flipped
+      if (s[1] === 0) { if (bottomHalf) votesNorm++; else votesFlip++; }
+      else if (s[1] === 7) { if (bottomHalf) votesFlip++; else votesNorm++; }
+    }
+    if (votesFlip === 0 && votesNorm === 0) return undefined;
+    return votesFlip > votesNorm;
+  }
+
+  // Right edge of the board + its coordinates, used to keep our panel and the
+  // right-side eval bar clear of chess.com's own sidebar.
+  function boardColumnRight(b) {
+    const bx = b.getBoundingClientRect();
+    if (!bx || bx.width < 40) return null;
+    return bx.right;
+  }
+
+  function isFlipped(b) {
+    const dom = domFlipped(b);
+    if (dom !== undefined) return dom;
+    if (b.classList.contains('flipped')) return true;
+    return pageFlipped !== null ? pageFlipped : false;
+  }
+
   function allowedHere() {
     if (S.force) return 'ok';
     const p = location.pathname;
@@ -333,14 +378,64 @@
     return D.arrow(ax, ay, bx, by, color, Object.assign({ knight }, opts || {}));
   }
   function svgFor(b) {
-    let s = b.querySelector(':scope > svg.bfm-svg');
+    let s = b.querySelector('svg.bfm-svg');
     if (!s) {
-      if (getComputedStyle(b).position === 'static') b.style.position = 'relative';
       s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
       s.setAttribute('class', 'bfm-svg'); s.setAttribute('viewBox', '0 0 8 8');
+      s.setAttribute('preserveAspectRatio', 'none');
       b.appendChild(s);
     }
+    // The board element often includes coordinate gutters or a border, so
+    // inset:0 would stretch the overlay off the 8x8 grid. Measure the actual
+    // squares and pin the overlay to that rectangle instead.
+    const r = boardRect(b);
+    if (r) {
+      const bs = b.getBoundingClientRect();
+      const st = s.style;
+      // order matters: clear the insets first, then set the box we measured
+      st.inset = 'auto';
+      st.position = 'absolute';
+      st.left = (r.left - bs.left) + 'px';
+      st.top = (r.top - bs.top) + 'px';
+      st.width = r.width + 'px';
+      st.height = r.height + 'px';
+    }
     return s;
+  }
+  // The 8x8 area of the board, measured from the square cells only.
+  // Pieces must NOT be used: they carry square-NN classes too, and the union of
+  // the *occupied* squares is not the board, which would shrink and offset the
+  // whole overlay. If there are no square cells, the board element itself is
+  // the 8x8 area (that is where chess.com positions its pieces), so we leave the
+  // CSS inset:0 in place.
+  function boardRect(b) {
+    const br = b.getBoundingClientRect();
+    let l = Infinity, t = Infinity, rr = -Infinity, bb = -Infinity, n = 0;
+    const els = b.querySelectorAll('[class*="square-"]');
+    for (let i = 0; i < els.length; i++) {
+      const el = els[i];
+      if (isPiece(el)) continue;
+      if (!/^square-\d\d$/.test(squareClass(el))) continue;
+      const q = el.getBoundingClientRect();
+      if (!q || q.width < 2 || q.height < 2) continue;
+      n++;
+      if (q.left < l) l = q.left;
+      if (q.top < t) t = q.top;
+      if (q.right > rr) rr = q.right;
+      if (q.bottom > bb) bb = q.bottom;
+    }
+    // need a plausible full board before trusting the measurement
+    if (n < 32 || !isFinite(l)) return null;
+    const w = rr - l, h = bb - t;
+    if (w < 60 || Math.abs(w - h) > Math.max(w, h) * .12) return null;
+    if (br && (w > br.width * 1.02 || h > br.height * 1.02)) return null;
+    return { left: l, top: t, width: w, height: h };
+  }
+  function isPiece(el) { return el.classList.contains('piece'); }
+  function squareClass(el) {
+    const cl = el.classList;
+    for (let i = 0; i < cl.length; i++) if (/^square-\d\d$/.test(cl[i])) return cl[i];
+    return '';
   }
   function badgeMarkup(rec, flip) {
     const info = R.info(rec.label);
@@ -427,6 +522,42 @@
   }
   function npsText(v) { if (!v) return ''; return v >= 1e6 ? (v / 1e6).toFixed(1) + ' Mn/s' : Math.round(v / 1000) + ' kn/s'; }
 
+  let placedOnce = false;
+  function placePanelDefault(force) {
+    if (!panel) return;
+    // never fight a position the user dragged the panel to
+    if (S.x !== null || S.y !== null) return;
+    if (placedOnce && !force) return;
+    const b = boardEl();
+    const col = b ? boardColumnRight(b) : null;
+    if (col === null) return;      // board not rendered yet — retried from tick()
+    placedOnce = true;
+    const w = panel.offsetWidth || 322;
+    const roomRight = innerWidth - col - 24;      // free space beside the board
+    const roomLeft = col - (b.getBoundingClientRect().width || 0) - 24;
+    panel.style.top = '76px';
+    panel.style.maxHeight = 'calc(100vh - 92px)';
+    if (roomRight >= 280) {
+      // tuck into the gap between the board and chess.com's sidebar
+      panel.style.left = Math.round(col + 14) + 'px';
+      panel.style.right = 'auto';
+      panel.style.width = Math.min(322, roomRight) + 'px';
+    } else if (roomLeft >= 280) {
+      panel.style.left = Math.round(col - (b.getBoundingClientRect().width || 0) - 14 - w) + 'px';
+      panel.style.right = 'auto';
+      panel.style.width = Math.min(322, roomLeft) + 'px';
+    } else {
+      // no room either side: sit over the lower-left of the board, which is
+      // where chess.com puts nothing, and let it scroll
+      panel.style.left = '14px';
+      panel.style.right = 'auto';
+      panel.style.top = 'auto';
+      panel.style.bottom = '16px';
+      panel.style.maxHeight = Math.min(innerHeight - 120, 420) + 'px';
+      panel.style.width = '300px';
+    }
+  }
+
   // ---------- panel ----------
   function buildPanel() {
     if (panel) return;
@@ -485,6 +616,7 @@
         </div>
       </div>`;
     document.documentElement.appendChild(panel);
+    placePanelDefault();
     if (S.x !== null && S.y !== null) {
       const w = panel.offsetWidth || 322, h = panel.offsetHeight || 420;
       S.x = Math.max(8, Math.min(Math.max(8, innerWidth - w - 8), S.x));
@@ -780,9 +912,10 @@
     if (r.width < 50) { bar.style.display = 'none'; return; }
     const w = Math.max(16, Math.round(r.width * 0.042)), gap = 9;
     let bx = S.evalbar === 2 ? r.right + gap : r.left - gap - w;
-    if (bx < 2 || bx + w > innerWidth - 2) {
-      // no room beside the board — fall back to just inside the board edge
-      bx = bx < 2 ? r.left + gap : r.right - gap - w;
+    // the overlay must stay within the board column: never drift over the page
+    const colRight = boardColumnRight(b) || r.right;
+    if (bx + w > colRight - 2 || bx < 2) {
+      bx = bx < 2 ? r.left + gap : colRight - gap - w;
     }
     Object.assign(bar.style, {
       display: 'block', width: w + 'px', height: r.height + 'px',
@@ -834,6 +967,7 @@
       renderAll();
       return;
     }
+    placePanelDefault();          // no-op once placed, and after a user drag
     let fen = currentFen(b);
     if (!fen) { renderAll(); return; }
 
