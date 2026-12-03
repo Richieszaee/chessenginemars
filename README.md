@@ -66,7 +66,7 @@ Thresholds live in `review.js` (`classify()`), so they are easy to tune.
 
 ## Install (unpacked)
 
-1. Download `bossfrommars-analysis-2.4.0.zip` and unzip it (or use this repository folder).
+1. Download `bossfrommars-analysis-2.4.1.zip` and unzip it (or use this repository folder).
 2. Open `chrome://extensions`, enable **Developer mode**.
 3. **Load unpacked** → pick the unzipped folder (the one containing `manifest.json`).
 4. Open any chess.com analysis board, bot game, or finished game.
@@ -127,6 +127,14 @@ python3 -m http.server 8080
 
 The preview stubs `chrome.*` and the engine, but runs the real `content.js`, `review.js` and
 `content.css`, so you can see every label without touching chess.com.
+
+## What's new in 2.4.1
+
+* **Fixed the coloured "glitch" while a move is highlighted.** The last-move square tint was drawn
+  from the square's *centre* (the coordinate system arrows use) instead of its top-left corner, so
+  both highlights landed half a square right and half a square down — two translucent patches
+  straddling four squares. They now sit exactly on the from/to squares, at a slightly softer
+  opacity so the piece stays readable.
 
 ## What's new in 2.4
 

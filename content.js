@@ -335,10 +335,14 @@
   function tintMarkup(flip) {
     if (!S.boardBadge || !lastRecord || !lastRecord.to) return '';
     const c = I.color(lastRecord.label);
-    const [tx, ty] = xy(lastRecord.to, flip);
-    const [fx, fy] = lastRecord.from ? xy(lastRecord.from, flip) : [tx, ty];
-    return '<rect class="bfm-tint-from" x="' + fx + '" y="' + fy + '" width="1" height="1" fill="' + c + '" opacity=".18"/>' +
-      '<rect class="bfm-tint-to" x="' + tx + '" y="' + ty + '" width="1" height="1" fill="' + c + '" opacity=".34"/>';
+    // xy() gives a square's CENTRE (that is what arrows want). A tint is a
+    // 1x1 rectangle, so its corner is the centre minus half a square — without
+    // this the highlight lands half a square right and down of the move.
+    const corner = (sq) => { const [cx, cy] = xy(sq, flip); return [cx - .5, cy - .5]; };
+    const [tx, ty] = corner(lastRecord.to);
+    const [fx, fy] = lastRecord.from ? corner(lastRecord.from) : [tx, ty];
+    return '<rect class="bfm-tint-from" x="' + fx + '" y="' + fy + '" width="1" height="1" fill="' + c + '" opacity=".16"/>' +
+      '<rect class="bfm-tint-to" x="' + tx + '" y="' + ty + '" width="1" height="1" fill="' + c + '" opacity=".3"/>';
   }
 
   function drawArrows() {
