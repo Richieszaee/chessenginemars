@@ -1,9 +1,9 @@
 /* ============================================================
-   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v4.0.1
+   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v4.1.0
    Content script world:MAIN. Key diisi lewat POPUP (chrome.storage
    → bridge.js → postMessage) — berlaku di semua situs (Quizizz/
    Wayground, Extraordinary CBT, Moodle, Google Forms).
-   v4.0.1 🟠 PUTER — LAST RESORT (permintaan user: "YAUDAH LAST
+   v4.1.0 🟠 PUTER — LAST RESORT (permintaan user: "YAUDAH LAST
    RESORT PUTER tapi ai nya tolong irit dan bagus, aku ada dulu"):
    1. IRIT: Puter DIPANGGIL HANYA kalau SEMUA jalur lain gagal
       (LocalMath → bypass-leak → cache → konsensus keyless → search/
@@ -20,7 +20,7 @@
       last-resort: N/120'; API msb.puter().
    Fitur utuh: auto-recovery Gemini/search (v3.9.0), polling AI,
    GEMINI no-key, konsensus, bypass-page, pelapor nilai, X/C.
-   Test 109/109 PASS (puter 10: + PUTER ONLY 3).
+   Test 116/116 PASS (puter 15: + vision-dataURL v53 + auth-toast).
    ============================================================ */
 
 
@@ -476,7 +476,8 @@
         OPENROUTER_FREE_MODELS: [      // prioritas model :free — sisanya auto dari katalog https://openrouter.ai/api/v1/models
             'google/gemini-2.0-flash-exp:free', 'deepseek/deepseek-chat-v3-0324:free', 'meta-llama/llama-3.3-70b-instruct:free'
         ],
-        PUTER_MODELS: ['gpt-5.4-mini', 'gpt-5.4-nano'],   // 🟠 v4.0.0 LAST RESORT (user: "YAUDAH LAST RESORT PUTER tapi ai nya irit dan bagus, aku ada dulu"): mini = bagus + murah kuota; nano cadangan (termurah). Via js.puter.com/v2 — user-pays/anonymous, tanpa key
+        PUTER_MODELS: ['gpt-4o-mini', 'gpt-5.4-nano', 'stepfun/step-3.5-flash:free'],   // 🟠 v4.1.0 ROSTER v53 (user: "yang puter.com, yang ini" — script lama Moodle Sync Grey Ball v53 yang udah kebukti jalan): gpt-4o-mini dulu → gpt-5.4-nano → stepfun free
+        PUTER_VISION_MODELS: ['gpt-4o-mini', 'gpt-4o', 'gpt-5.4-nano'],   // 👁️ v53: soal gambar → vision dulu (gpt-4o-mini murah & bisa liat)
         PUTER_MAX_PER_DAY: 120,        // 🟠 IRIT: batas panggilan Puter per hari (persist, reset ganti hari) — cuma dipanggil kalau SEMUA jalur lain gagal
         PUTER_MIN_GAP_MS: 1200,        // 🟠 IRIT: jeda minimal antar panggilan Puter (anti limit)
         POLLI_MODELS: ['gemini-flash-lite-3.1', 'openai', 'openai-fast'],   // 🟣 v3.7.0 (permintaan user 'pake gemini no api key'): GEMINI FLASH LITE 3.1 keyless dicoba DULU (riset: free keyless list Pollinations masih memuatnya; 401/402 per-model → lanjut openai otomatis — mekanisme v3.2.5). openai = GPT-6 Luna (402 = kuota harian IP 100/hari reset 00:00 UTC)
@@ -526,7 +527,7 @@
     /* CACHE VERSIONING: ganti logika jawaban = naikin ini → cache lama auto-dibuang
        (jawaban lama yang salah gak kepake lagi). Harus ikut versi script. */
     const CACHE_VER = 'msb-v3.7.0';   // 🟣 v3.7.0: kandidat keyless ganti (Gemini-flash-lite & Gemma masuk) → jawaban era lama gak diputer ulang   // 🤝 v3.5.0: konsensus AI = mesin jawaban ganti (jawaban solo era lama gak diputar ulang)   // 🗑️ v3.2.6: mesin keyless GANTI TOTAL (roster duck.ai 2026 + Pollinations) → jawaban era lama (disimpan dgn conf tinggi tapi SALAH) dibuang semua — dulu 'jawabannya tetep salah' karena jawaban salah lama terus diputar ulang dari cache
-    const SCRIPT_VER = '4.0.1';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
+    const SCRIPT_VER = '4.1.0';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
 
     /* =========================================================================
        KUOTA / KEY STATE (MODE UNLIMITED)
@@ -2585,22 +2586,34 @@ return dataUrl;
         return u;
     }
     let lastPuterAt = 0;
-    function ensurePuter() {
+    function ensurePuter() {   // 🟠 v4.1.0: pola loadPuter v53 user — <script src> dulu; gagal (CSP) → FETCH kode SDK → inline (textContent); jaringan/CSP blok dua-duanya → false
         return new Promise((resolve) => {
             try {
-                if (window.puter && window.puter.ai && window.puter.ai.chat) return resolve(true);   // udah ada (mis. script lama)
-                if (document.getElementById('msb-puter-sdk')) {   // sedang di-load oleh panggilan lain
-                    let n = 0;
-                    const iv = setInterval(() => { if (++n > 40) { clearInterval(iv); return resolve(false); } if (window.puter && window.puter.ai) { clearInterval(iv); resolve(true); } }, 200);
-                    return;
-                }
+                if (window.puter && window.puter.ai && window.puter.ai.chat) return resolve(true);
+                const pollReady = (to) => { let n = 0; const iv = setInterval(() => { if (++n > 50) { clearInterval(iv); resolve(false); } else if (window.puter && window.puter.ai && window.puter.ai.chat) { clearInterval(iv); resolve(true); } }, 100); if (to) setTimeout(() => { clearInterval(iv); resolve(false); }, to); };
+                if (document.getElementById('msb-puter-sdk')) return pollReady(10000);
                 const sc = document.createElement('script'); sc.id = 'msb-puter-sdk'; sc.src = 'https://js.puter.com/v2/';
-                const to = setTimeout(() => resolve(false), 9000);
-                sc.onload = () => { clearTimeout(to); resolve(!!(window.puter && window.puter.ai && window.puter.ai.chat)); };
-                sc.onerror = () => { clearTimeout(to); resolve(false); };
+                pollReady(12000);   // 🩹 v4.1.0: poll MULAI SEKARANG (bukan nunggu onload) — onload gak fire di jsdom/edge-case → dulu promise gak pernah resolve = run nge-gantung (ketahuan test end-to-end)
+                sc.onload = () => {};
+                sc.onerror = () => {   // CSP halaman blok src → fetch + inline (cara v53)
+                    fetch('https://js.puter.com/v2/').then((r) => r.ok ? r.text() : Promise.reject(new Error('HTTP ' + r.status))).then((code) => {
+                        const inl = document.createElement('script'); inl.textContent = code;
+                        (document.head || document.documentElement).appendChild(inl);
+                    }).catch(() => {});
+                };
                 (document.head || document.documentElement).appendChild(sc);
             } catch (e) { resolve(false); }
         });
+    }
+    function preloadPuter() {   // 🟠 v4.1.0: SDK ke-load DI AWAL (mode puter / ada soal) — panggilan pertama gak nunggu load
+        if (state.puterLoadP) return state.puterLoadP;
+        state.puterLoadP = ensurePuter().then((ok) => { if (ok) log('✅ Puter ready (preload ala v53)'); return ok; });
+        return state.puterLoadP;
+    }
+    function isPuterVision(model) {   // 👁️ v53 VISION_CAPABLE
+        if (!model) return false;
+        const m = String(model).toLowerCase();
+        return ['gpt-4o', 'gpt-5.4', 'gpt-5.5', 'gpt-5-nano', 'claude', 'gemini'].some((v) => m.includes(v));
     }
     async function askAIPuter(content) {
         if (keyState.dead['Puter']) return { error: 'Puter dihentikan (limit/auth) — auto-dicoba lagi 30 mnt' };
@@ -2609,17 +2622,20 @@ return dataUrl;
         if (u.n >= CONFIG.PUTER_MAX_PER_DAY) { log('🟠 [Puter] limit harian (irit) habis — ' + u.n + '/' + CONFIG.PUTER_MAX_PER_DAY + ' panggilan'); return { error: 'Puter limit harian habis (' + u.n + '/' + CONFIG.PUTER_MAX_PER_DAY + ')' }; }
         const gap = CONFIG.PUTER_MIN_GAP_MS - (Date.now() - lastPuterAt);
         if (gap > 0) await sleep(gap);
-        log('🟠 [Puter] LAST RESORT — semua jalur lain gagal → puter.ai (' + CONFIG.PUTER_MODELS[0] + ') [' + (u.n + 1) + '/' + CONFIG.PUTER_MAX_PER_DAY + ' hari ini]');
-        const okSdk = await ensurePuter();
+        log('🟠 [Puter] puter.ai (' + ((content.images || []).length ? CONFIG.PUTER_VISION_MODELS[0] + ' 👁️' : CONFIG.PUTER_MODELS[0]) + ') [' + (u.n + 1) + '/' + CONFIG.PUTER_MAX_PER_DAY + ' hari ini]');
+        const okSdk = await (state.puterLoadP || preloadPuter());
         if (!okSdk) { log('🟠 [Puter] SDK gak ke-load (CSP halaman/jaringan sekolah blok js.puter.com) — lanjut tanpa Puter'); return { error: 'puter: SDK gak ke-load' }; }
         const prompt = buildPrompt(content);
-        const imgSrc = (content.images && content.images[0] && /^https?:/i.test(content.images[0].src || '')) ? content.images[0].src : null;
+        const hasImgP = (content.images || []).length > 0;   // 👁️ v4.1.0 ala v53: gambar di-encode DATAURL (canvas, MAX_DIM/KB) → puter.ai.chat(prompt, dataUrl, {model}) — vision gpt-4o-mini dulu
+        const imgDataP = hasImgP ? await combineImagesToBase64(content.images) : null;
+        const modelListP = hasImgP ? CONFIG.PUTER_VISION_MODELS : CONFIG.PUTER_MODELS;
         state.aiCallCount++;
-        for (const model of CONFIG.PUTER_MODELS) {
+        for (const model of modelListP) {
+            if (hasImgP && !isPuterVision(model)) { log('🟠 [Puter] ' + model + ' bukan vision → skip'); continue; }
             try {
                 lastPuterAt = Date.now();
                 const opts = { model, normalize: true };
-                const r = imgSrc ? await window.puter.ai.chat(prompt, imgSrc, opts) : await window.puter.ai.chat(prompt, opts);
+                const r = (hasImgP && imgDataP) ? await window.puter.ai.chat(prompt, imgDataP, opts) : await window.puter.ai.chat(prompt, opts);
                 let text = (r && r.message && typeof r.message.content === 'string') ? r.message.content
                     : (r && r.message && Array.isArray(r.message.content)) ? r.message.content.filter((c) => c.type === 'text').map((c) => c.text || '').join('')
                     : (typeof r === 'string') ? r : (r && r.error ? '' : String((r && r.text) || ''));
@@ -2631,7 +2647,13 @@ return dataUrl;
                 return { ...parsed, model: 'puter:' + model };
             } catch (e) {
                 const msg = String((e && e.message) || e);
-                if (/usage|limit|quota|auth|credit|throttl/i.test(msg)) { keyState.dead['Puter'] = true; keyState.deadAt = keyState.deadAt || {}; keyState.deadAt['Puter'] = Date.now(); saveKeyState(); log('🟠 [Puter] kena limit/auth (' + msg.substring(0, 60) + ') → istirahat (auto-dicoba 30 mnt)'); return { error: 'puter: ' + msg.substring(0, 80) }; }
+                if (/auth|login|sign/i.test(msg)) {   // 🟠 v4.1.0 v53: belum login → pesan jelas (bukan di-dead selamanya; recovery 30 mnt tetap)
+                    keyState.dead['Puter'] = true; keyState.deadAt = keyState.deadAt || {}; keyState.deadAt['Puter'] = Date.now(); saveKeyState();
+                    toast('Login ke puter.com dulu!', 5000);
+                    log('🟠 [Puter] belum login — buka tab mana aja, login akun Puter lo, balik ke sini');
+                    return { error: 'puter: belum login (Login ke puter.com dulu)' };
+                }
+                if (/usage|limit|quota|credit|throttl/i.test(msg)) { keyState.dead['Puter'] = true; keyState.deadAt = keyState.deadAt || {}; keyState.deadAt['Puter'] = Date.now(); saveKeyState(); log('🟠 [Puter] kena limit (' + msg.substring(0, 60) + ') → istirahat (auto-dicoba 30 mnt)'); return { error: 'puter: ' + msg.substring(0, 80) }; }
                 log('🟠 [Puter] ' + model + ' error: ' + msg.substring(0, 80) + ' → coba model cadangan');
             }
         }
@@ -2885,6 +2907,7 @@ return dataUrl;
         state.database = await readDB(state.blobId);
         if (state.database.__ver !== CACHE_VER) { const n = Object.keys(state.database).filter(k => k !== '__ver').length; state.database.__ver = CACHE_VER; if (state.blobId) await writeDB(state.blobId, state.database); log('💾 Cache lama (' + n + ' jawaban) DIPERTAHANKAN (v3.1.1) — refresh gak bikin jawaban ilang lagi'); }   // 🩹 v3.1.1: dulu di-purge tiap naik versi → jawaban yang udah kejawab hilang
         updateBadge(); setupWatchdog();
+        try { if (CONFIG.AI_BACKEND === 'puter' || detectQuestions().length) preloadPuter(); } catch (e) {}   // 🟠 v4.1.0: SDK Puter ke-load DI AWAL ala @require v53 (gak nunggu panggilan pertama)
         const { keys, live } = liveGeminiKeys();
         if (!keys.length && !localAIReady()) log('⚠️ Isi GEMINI_API_KEYS di CONFIG (atau enable AI lokal Chrome)');
         else log('✅ Backend siap — Gemini keys:', keys.length, `(hidup: ${live.length}, exhausted: ${Object.keys(keyState.exhausted).length}, dead: ${Object.keys(keyState.dead).length})`, '| local:', localAIReady());
