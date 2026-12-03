@@ -160,6 +160,8 @@
         let tabId;
         try { tabId = await gemTabId(); } catch (e) { return { error: 'gak bisa buka tab Gemini: ' + String(e).slice(0, 60) }; }
         if (!tabId) return { error: 'gak bisa buka tab Gemini' };
+        try { const t = await chrome.tabs.get(tabId); if (t && typeof t.windowId === 'number') await chrome.windows.update(t.windowId, { focused: true }); } catch (e) {}   // 🖥️ v3.6.2: window tab Gemini difokusin (beda window pun muncul)
+        try { await chrome.tabs.update(tabId, { active: true }); } catch (e) {}   // 🖥️ v3.6.2: teken abu-abu → tab Gemini MUNCUL di depan (tab yang udah ada pun di-activate lagi — 'kalo teken abu2 nya muncul tab nya')
         await gemWaitComplete(tabId, deadline);
         await gemWait(1200);   // UI Gemini hydrate
         const pre = await gemExec(tabId, gemReadFn, []);

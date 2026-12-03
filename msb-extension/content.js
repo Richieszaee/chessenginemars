@@ -1,9 +1,9 @@
 /* ============================================================
-   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v3.6.1
+   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v3.6.2
    Content script world:MAIN. Key diisi lewat POPUP (chrome.storage
    → bridge.js → postMessage) — berlaku di semua situs (Quizizz/
    Wayground, Extraordinary CBT, Moodle, Google Forms).
-   v3.6.1 🖥️ LAYAR GEMINI (permintaan user: "mendingan buka layar AI
+   v3.6.2 🖥️ LAYAR GEMINI (permintaan user: "mendingan buka layar AI
    Google, kalo click abu-abu layar AI kebuka & otomatis tulis
    jawab; click lagi layar AI gak ilang; X abu-abunya ilang"):
    1. Backend baru 'geminitab' (popup: 🖥️ LAYAR GEMINI, gak butuh
@@ -522,7 +522,7 @@
     /* CACHE VERSIONING: ganti logika jawaban = naikin ini → cache lama auto-dibuang
        (jawaban lama yang salah gak kepake lagi). Harus ikut versi script. */
     const CACHE_VER = 'msb-v3.5.0';   // 🤝 v3.5.0: konsensus AI = mesin jawaban ganti (jawaban solo era lama gak diputar ulang)   // 🗑️ v3.2.6: mesin keyless GANTI TOTAL (roster duck.ai 2026 + Pollinations) → jawaban era lama (disimpan dgn conf tinggi tapi SALAH) dibuang semua — dulu 'jawabannya tetep salah' karena jawaban salah lama terus diputar ulang dari cache
-    const SCRIPT_VER = '3.6.1';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
+    const SCRIPT_VER = '3.6.2';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
 
     /* =========================================================================
        KUOTA / KEY STATE (MODE UNLIMITED)
