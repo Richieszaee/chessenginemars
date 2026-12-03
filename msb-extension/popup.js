@@ -47,7 +47,7 @@ if (backendSel) {
     chrome.storage.local.get(['ai_backend'], (d) => { backendSel.value = d.ai_backend || 'auto'; });
     backendSel.addEventListener('change', () => {
         chrome.storage.local.set({ ai_backend: backendSel.value }, () => {
-            show(backendSel.value === 'puter' ? '🟠 PUTER ONLY aktif — akun Puter lo jadi solver utama (tetap irit 120/hari; bocor/cache/panen tetap dicek dulu). Halaman lama: refresh sekali' : backendSel.value === 'geminitab' ? '🖥️ LAYAR GEMINI aktif — klik ▶ → tab gemini.google.com kebuka & AI otomatis nulis jawaban; klik ▶ lagi layar AI tetap kebuka (gak ditutup). Pertama kali: LOGIN dulu di tab Gemini.' : backendSel.value === 'google'
+            show(backendSel.value === 'groq' ? '🟢 GROQ aktif (ANSWER ONLY) — jawab langsung dari soal tanpa search; soal gambar dibaca vision Llama-4 Scout. Isi key Groq (gsk_…) di atas kalau belum → 💾 Simpan. Langsung kepake tanpa refresh' : backendSel.value === 'puter' ? '🟠 PUTER ONLY aktif — akun Puter lo jadi solver utama (tetap irit 120/hari; bocor/cache/panen tetap dicek dulu). Halaman lama: refresh sekali' : backendSel.value === 'geminitab' ? '🖥️ LAYAR GEMINI aktif — klik ▶ → tab gemini.google.com kebuka & AI otomatis nulis jawaban; klik ▶ lagi layar AI tetap kebuka (gak ditutup). Pertama kali: LOGIN dulu di tab Gemini.' : backendSel.value === 'google'
                 ? '🌐 GOOGLE ONLY aktif — jawab dari hasil Google Search, tanpa api key (halaman lama: refresh sekali)'
                 : backendSel.value === 'gemini'
                 ? '🧠 GEMINI UTAMA aktif — tombol abu-abu kirim semua soal ke Gemini, baca gambar juga (halaman lama: refresh sekali)'

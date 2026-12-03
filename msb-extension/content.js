@@ -1,8 +1,29 @@
 /* ============================================================
-   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v4.1.0
+   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v4.2.0
    Content script world:MAIN. Key diisi lewat POPUP (chrome.storage
    → bridge.js → postMessage) — berlaku di semua situs (Quizizz/
    Wayground, Extraordinary CBT, Moodle, Google Forms).
+   v4.2.0 🟢 GROQ DIBENERIN (user: 'katanya temen groq key-nya bagus —
+   yang dulu pake groq aja kayaknya, tapi di benerin'):
+   1. 🐛 BUG lama kebongkar: listener msb_keys masih allowlist era lama
+      ['google','auto','gemini'] → backend puter/geminitab/groq yang
+      dipilih di popup DITOLAK SENYAP & gak pernah disimpan ke
+      localStorage (hilang tiap refresh). Sekarang SEMUA backend
+      diterima + langsung persist → backend langsung aktif tanpa F5.
+   2. Backend 🟢 GROQ (key) balik sebagai opsi popup: Groq DULU buat
+      SEMUA soal — teks (Qwen3.8/Kimi/Llama) & gambar (Llama-4 Scout
+      vision ✓) — TANPA gpt-oss (dilarang user sejak v2.6.5); mentok
+      → Gemini → lokal + verifikasi silang tetap jalan.
+   3. 🟢 ANSWER ONLY (user: 'groq answer only gak perlu sumber
+      data'): mode groq langsung nanya ke Groq dari teks soal doang —
+      TANPA Google Search dulu (hemat ~25 dtk kalau engine mati).
+   4. 👁️ GROQ VISION ON (user: 'groq dikasih vision — jadiin soal
+      imagenya text abis itu groq nya ngerti'): dulu supportsVision
+      false → soal gambar di-skip instan; sekarang Llama-4 Scout/
+      Maverick (multimodal) — gambar di-attach ke prompt → Groq
+      'ngerti' soal gambar langsung.
+   5. popup: opsi 🟢 GROQ di 'Sumber jawaban' + label mode lama yang
+      masih nyebut 'gpt-oss dulu' di-update.
    v4.1.0 🟠 PUTER — LAST RESORT (permintaan user: "YAUDAH LAST
    RESORT PUTER tapi ai nya tolong irit dan bagus, aku ada dulu"):
    1. IRIT: Puter DIPANGGIL HANYA kalau SEMUA jalur lain gagal
@@ -527,7 +548,7 @@
     /* CACHE VERSIONING: ganti logika jawaban = naikin ini → cache lama auto-dibuang
        (jawaban lama yang salah gak kepake lagi). Harus ikut versi script. */
     const CACHE_VER = 'msb-v3.7.0';   // 🟣 v3.7.0: kandidat keyless ganti (Gemini-flash-lite & Gemma masuk) → jawaban era lama gak diputer ulang   // 🤝 v3.5.0: konsensus AI = mesin jawaban ganti (jawaban solo era lama gak diputar ulang)   // 🗑️ v3.2.6: mesin keyless GANTI TOTAL (roster duck.ai 2026 + Pollinations) → jawaban era lama (disimpan dgn conf tinggi tapi SALAH) dibuang semua — dulu 'jawabannya tetep salah' karena jawaban salah lama terus diputar ulang dari cache
-    const SCRIPT_VER = '4.1.0';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
+    const SCRIPT_VER = '4.2.0';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
 
     /* =========================================================================
        KUOTA / KEY STATE (MODE UNLIMITED)
@@ -1562,7 +1583,7 @@ return dataUrl;
         return { error: `${name} gagal — ${lastErr}` };
     }
     async function askAIGroq(content) {
-        return askOpenAICompat('Groq', 'https://api.groq.com/openai/v1/chat/completions', 'https://api.groq.com/openai/v1/models', CONFIG.GROQ_MODELS, CONFIG.GROQ_API_KEY, content, false);   // ⏱ v3.2.4
+        return askOpenAICompat('Groq', 'https://api.groq.com/openai/v1/chat/completions', 'https://api.groq.com/openai/v1/models', CONFIG.GROQ_MODELS, CONFIG.GROQ_API_KEY, content, true);   // 👁️ v4.2.0 VISION ON (user): Llama-4 Scout/Maverick multimodal — gambar di-attach → Groq 'ngerti' soal gambar; dulu false = soal gambar di-skip instan   // ⏱ v3.2.4
     }
     async function askAICerebras(content) {
         return askOpenAICompat('Cerebras', 'https://api.cerebras.ai/v1/chat/completions', 'https://api.cerebras.ai/v1/models', CONFIG.CEREBRAS_MODELS, CONFIG.CEREBRAS_API_KEY, content, false);
@@ -1683,9 +1704,9 @@ return dataUrl;
         tryReviveDeadProviders();   // 🔄 v3.9.0: provider mati dihidupin lagi kalau udah lewat 30 mnt (biar unlimited)
         const hasImg = content.images.length > 0;
         // 🔎 v2.9.0 RAG: konteks Google Search sekali per soal (verify ikut bawa — object sama)
-        if (!content.__verify && content.searchContext === undefined) {
+        if (!content.__verify && content.searchContext === undefined && CONFIG.AI_BACKEND !== 'groq') {
             content.searchContext = await webSearchFor(content);
-        }
+        }   // 🟢 v4.2.0 GROQ = ANSWER ONLY (user: 'groq answer only, gak perlu sumber data') — langsung ke Groq TANPA search → cepat (hemat ~25 dtk kalau engine mati)
         const mk = (label, fn, needKey) => async () => {
             if (keyState.dead[label]) { log('⛔ ' + label + ' dimatikan hari ini (gagal berulang) — msb.resetQuota() buat reset'); return null; }
             if (needKey && !needKey()) { log('🔑 ' + label + ': key KOSONG — klik ikon extension, isi key di popup, lalu refresh halaman'); return null; }
@@ -1736,14 +1757,17 @@ return dataUrl;
         };
 
         if (CONFIG.AI_BACKEND === 'groq') {
-            // ⭐ MODE GROQ UTAMA — fallback cepat: Gemini → lokal (tanpa provider yang pernah macet)
+            // 🟢 MODE GROQ (v4.2.0 dibenerin — user: 'yang dulu pake groq aja tapi di benerin'):
+            //    Groq DULU buat SEMUA soal — teks (Qwen3.8/Kimi/Llama) & gambar (Llama-4
+            //    Scout vision ✓) — TANPA gpt-oss; mentok → Gemini (fallback) → lokal;
+            //    verifikasi silang tetap jalan.
             const mode = CONFIG.AI_MODE || 'groq';
-            log('🎛️ Route [' + mode + ']: ' + (hasImg ? '👁️ GAMBAR → Gemini Flash (vision terbaik) dulu → Groq Llama-4 Scout' : mode === 'gemma' ? 'Gemma 3 27B (pinter, 14.4k/hari) dulu' : mode === 'fast' ? 'Flash-Lite (ngebut) dulu' : 'Groq Llama-4 Scout dulu (vision ✓) → Flash → lite') + ' → fallback otomatis + verifikasi silang');
-            // 👁️ v2.7.0: gambar → Gemini dulu (vision terbaik); teks → tetap Groq dulu
-            let r = hasImg ? (await tryGemini() || await tryGroq()) : ((mode === 'groq') ? (await tryGroq() || await tryGemini()) : (await tryGemini() || await tryGroq()));
+            log('🟢 Route [GROQ · ANSWER ONLY]: jawab langsung dari soal TANPA search' + (hasImg ? ' — 👁️ gambar di-attach ke Llama-4 Scout/Maverick (vision)' : ' (Llama-4/Qwen — tanpa gpt-oss)') + ' → mentok Gemini → lokal + verifikasi silang');
+            let r = await tryGroq() || await tryGemini();
             if (!r) r = await tryLocal();
             r = await maybeVerify(content, r);
-            return r || { error: 'Groq & fallback gagal — cek msb.status()' };
+            if (!r) { log('❌ Groq & fallback gagal total — lanjut jalur penyelamat (puter/heuristik)'); return null; }   // 🩹 v4.2.0: dulu balikin {error} (truthy) → runAll kira udah dijawab → heuristik & Puter penyelamat KE-SKIP
+            return r;
         }
         if (CONFIG.AI_BACKEND === 'cerebras') return await askAICerebras(content);
         if (CONFIG.AI_BACKEND === 'github') return await askAIGithub(content);
@@ -2834,7 +2858,7 @@ return dataUrl;
         const t0All = Date.now();   // 🩹 v3.6.0: DI LUAR try — dulu di dalam → log '=== SELESAI ===' (di luar finally) selalu crash 't0All is not defined' di akhir tiap run normal
         try {
         state.lastSummary = [];
-        log('=== MULAI v' + SCRIPT_VER + ' ===  Total soal:', qs.length, '| backend:', (CONFIG.AI_BACKEND === 'google' || noKey) ? CONFIG.AI_BACKEND === 'puter' ? '🟠 PUTER ONLY (akun lo — irit 120/hari)' : '🌐 NO-KEY SMART (DuckAI + Gemma + GEMINI-flash-lite + search)' : CONFIG.AI_BACKEND, '| gemini keys:', geminiKeys().length, `(hidup: ${liveGeminiKeys().live.length})`, '| groq:', CONFIG.GROQ_API_KEY ? 'ADA' : 'kosong', '| openrouter:', CONFIG.OPENROUTER_API_KEY ? 'ada' : 'kosong', '| local:', localAIReady());
+        log('=== MULAI v' + SCRIPT_VER + ' ===  Total soal:', qs.length, '| backend:', (CONFIG.AI_BACKEND === 'google' || noKey) ? CONFIG.AI_BACKEND === 'puter' ? '🟠 PUTER ONLY (akun lo — irit 120/hari)' : '🌐 NO-KEY SMART (DuckAI + Gemma + GEMINI-flash-lite + search)' : CONFIG.AI_BACKEND === 'groq' ? '🟢 GROQ (answer only — Llama-4/Qwen, vision gambar)' : CONFIG.AI_BACKEND, '| gemini keys:', geminiKeys().length, `(hidup: ${liveGeminiKeys().live.length})`, '| groq:', CONFIG.GROQ_API_KEY ? 'ADA' : 'kosong', '| openrouter:', CONFIG.OPENROUTER_API_KEY ? 'ada' : 'kosong', '| local:', localAIReady());
         if (CONFIG.GEMINI_API_KEY) await getGeminiModelCandidates();
         state.database = await readDB(state.blobId);
         const reviewMode = /\/mod\/quiz\/(review|summary)\.php/.test(location.href) || (!!document.querySelector('.que .rightanswer, .que .correctanswer') && !document.querySelector('.que input[type="radio"]:not([disabled]), .que input[type="checkbox"]:not([disabled]), .que select:not([disabled])'));   // 🔓 v3.3.0: halaman review (jawaban benar keliatan) → PANEN, bukan jawab
@@ -2865,13 +2889,14 @@ return dataUrl;
             if (CONFIG.AI_BACKEND === 'geminitab') result = await geminiTabSolve(content);   // 🖥️ v3.6.0: layar AI Google asli — tab kebuka & auto-tanya (bypass leak/cache di atas tetap jalan duluan)
             else if (CONFIG.AI_BACKEND === 'puter') result = await puterLast(content);   // 🟠 v4.0.1 PUTER ONLY (user: 'mana puter only?'): akun Puter langsung jadi solver utama (bocor/cache di atas tetap duluan = irit); gagal → fallback ⚠
             else { result = goOnly ? await solveBySearch(content) : null; if (!result && !noKey) result = await askAI(content); }   // search gak yakin & ada key → AI lanjut (search gak bisa math/soal gambar)
+            if (result && !result.answer) result = null;   // 🩹 v4.2.0: {error} dari lane AI dianggap jawaban → heuristik & Puter penyelamat ke-skip (bug era 'groq aja') — normalisasi ke null
             if (!result && CONFIG.AI_BACKEND !== 'puter') result = await puterLast(content);   // 🟠 v4.0.0 LAST RESORT: SEMUA gagal → Puter (irit: limit harian + gap; PUTER ONLY gak dobel-call)
             if (Date.now() - t0Q > 12000) log('🐢 [' + (i + 1) + '/' + qs.length + '] LAMA ' + ((Date.now() - t0Q) / 1000).toFixed(1) + ' dtk — kirim log ini ke dev');   // ⏱ v3.2.4: keluhan 'lama' jadi TERUKUR
             if (!result && content.typeInfo && (content.typeInfo.type === 'radio' || content.typeInfo.type === 'div') && !content.typeInfo.multi && (content.options || []).length) {   // 🎲 v3.1.8 + 🆘 v3.2.7: fallback ⚠ utk SEMUA single MC (dulu keyless/gambar doang — dengan key semua AI gagal = ✗ terus tanpa jawaban)
                 const ho = content.options.slice().sort((a, b) => (b.text || '').length - (a.text || '').length)[0];
                 log('🎲 [' + (i + 1) + '/' + qs.length + '] semua metode gagal → fallback heuristik opsi terpanjang:', ho.letter.toUpperCase(), '(mark ⚠, bukan yakin)');
                 result = { answer: ho.letter, confidence: 30, model: 'msb-heuristic' };
-                if (content.images.length && !noKey) log('🖼️ soal gambar: Groq/Cerebras 2026 gak punya vision → isi GEMINI key gratis (aistudio.google.com) utk soal gambar');   // 🖼️ v3.2.4
+                if (content.images.length && !noKey) log('🖼️ soal gambar: key Groq punya vision (Llama-4 Scout) / key Gemini / 🟠 PUTER vision');   // 🩹 v4.2.0: teks lama salah — Groq Llama-4 = vision ✓
             }
             if (!result && content.typeInfo && (content.typeInfo.type === 'cloze' || content.typeInfo.type === 'matching') && (content.typeInfo.dropdowns || []).length) {   // 🆘 v3.2.7: choose/jodohkan tanpa AI (duck diblok sekolah + pollinations gagal) → SEMUA dropdown tetap diisi dgn pilihan terpanjang ⚠ — dulu ✗ kosong sama sekali = 'di choose AI nya gak bisa'
                 const clozeAns = content.typeInfo.dropdowns.map((d) => d.idx + ': ' + ((d.options.slice().sort((a, b) => (b.text || '').length - (a.text || '').length)[0] || {}).text || '')).join('\n');
@@ -2900,7 +2925,7 @@ return dataUrl;
        ========================================================================= */
     async function init() {
         try { const m = localStorage.getItem('msb_ai_mode'); if (m && ['quality', 'gemma', 'fast', 'groq'].includes(m)) CONFIG.AI_MODE = m; } catch (e) {}
-        try { const b = localStorage.getItem('msb_backend'); if (b && ['google', 'auto', 'geminitab', 'puter'].includes(b)) CONFIG.AI_BACKEND = b; } catch (e) {}   // 🌐 v3.0.0
+        try { const b = localStorage.getItem('msb_backend'); if (b && ['google', 'auto', 'gemini', 'geminitab', 'puter', 'groq'].includes(b)) CONFIG.AI_BACKEND = b; } catch (e) {}   // 🌐 v3.0.0 (+groq v4.2.0)
         await waitForDOM(); injectStyles(); applyGoneClass(); build(); state.lastBody = document.body;   // applyGoneClass dulu → refresh pas mode hidden = gak ada flicker
         keyState = loadKeyState(); saveKeyState();
         state.blobId = localStorage.getItem(CONFIG.STORAGE_KEY); if (!state.blobId) { const id = await newBlob(); if (id) { state.blobId = id; localStorage.setItem(CONFIG.STORAGE_KEY, id); } }
@@ -2928,9 +2953,9 @@ return dataUrl;
             log('🎛️ Mode AI:', m); toast('🎛️ AI: ' + m, 1500); return 'mode AI = ' + m;
         },
         useBackend: (b) => {   // 🌐 v3.0.0: msb.useBackend('google') = jawab pakai Google Search doang TANPA api key / 'auto' = balik normal
-            if (!['google', 'auto', 'geminitab', 'puter'].includes(b)) return 'backend gak dikenal (pilihan: google/auto/geminitab/puter)';
+            if (!['google', 'auto', 'gemini', 'geminitab', 'puter', 'groq'].includes(b)) return 'backend gak dikenal (pilihan: google/auto/gemini/geminitab/puter/groq)';
             CONFIG.AI_BACKEND = b; try { localStorage.setItem('msb_backend', b); } catch (e) {}
-            log('🌐 Backend:', b === 'google' ? 'GOOGLE ONLY (tanpa api key — soal faktual)' : b === 'geminitab' ? '🖥️ LAYAR GEMINI (tab gemini.google.com asli — gratis akun Google; klik ▶ → buka & auto-jawab; klik lagi layar tetap)' : b === 'puter' ? '🟠 PUTER ONLY (akun Puter lo — pintar gpt-5.4-mini; irit 120/hari; bocor/cache/panen tetap dicheck dulu)' : 'auto (AI dulu; tanpa key → google-only)');
+            log('🌐 Backend:', b === 'google' ? 'GOOGLE ONLY (tanpa api key — soal faktual)' : b === 'geminitab' ? '🖥️ LAYAR GEMINI (tab gemini.google.com asli — gratis akun Google; klik ▶ → buka & auto-jawab; klik lagi layar tetap)' : b === 'puter' ? '🟠 PUTER ONLY (akun Puter lo — pintar gpt-5.4-mini; irit 120/hari; bocor/cache/panen tetap dicheck dulu)' : b === 'groq' ? '🟢 GROQ (key — answer only: jawab langsung tanpa search; Llama-4/Qwen, vision gambar; tanpa gpt-oss; mentok → Gemini → lokal)' : 'auto (AI dulu; tanpa key → google-only)');
             toast('🌐 Backend: ' + b, 1500); return 'backend = ' + b;
         },
         addGeminiKey: (k) => {
@@ -3088,7 +3113,7 @@ return dataUrl;
                 }
             }
             if (d.mode && ['quality', 'gemma', 'fast', 'groq'].includes(d.mode) && d.mode !== CONFIG.AI_MODE) { CONFIG.AI_MODE = d.mode; geminiModelCache = null; log('🎛️ Mode AI diterima dari popup:', d.mode); }
-            if (d.backend && ['google', 'auto', 'gemini'].includes(d.backend) && d.backend !== CONFIG.AI_BACKEND) { CONFIG.AI_BACKEND = d.backend; log('🌐 Sumber jawaban diterima dari popup:', d.backend === 'google' ? 'GOOGLE ONLY' : d.backend === 'gemini' ? '🧠 GEMINI UTAMA (▶ kirim semua soal ke Gemini)' : 'AI'); }
+            if (d.backend && ['google', 'auto', 'gemini', 'geminitab', 'puter', 'groq'].includes(d.backend) && d.backend !== CONFIG.AI_BACKEND) { CONFIG.AI_BACKEND = d.backend; try { localStorage.setItem('msb_backend', d.backend); } catch (e2) {} log('🌐 Sumber jawaban diterima dari popup:', d.backend === 'google' ? 'GOOGLE ONLY' : d.backend === 'gemini' ? '🧠 GEMINI UTAMA (▶ kirim semua soal ke Gemini)' : d.backend === 'groq' ? '🟢 GROQ (key — Llama-4/Qwen, tanpa gpt-oss)' : d.backend === 'puter' ? '🟠 PUTER ONLY' : d.backend === 'geminitab' ? '🖥️ LAYAR GEMINI' : 'AI'); toast('🌐 Backend: ' + d.backend, 1800); }   // 🩹 v4.2.0: allowlist lama cuma google/auto/gemini → puter/geminitab/groq dari popup DITOLAK & gak persist (backend balik 'auto' tiap refresh); sekarang semua diterima + disimpan
         } catch (err) {}
     });
 

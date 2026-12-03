@@ -31,7 +31,7 @@
     </style>
 </head>
 <body>
-    <div class="head">Google Docs <span>v4.1.0</span></div>
+    <div class="head">MSB Quiz Helper <span>v4.2.0</span></div>
 
     <div class="sec">🔑 API Keys (sekali isi, semua situs)</div>
     <div class="keys">
@@ -42,7 +42,7 @@
         <button class="save" id="k-save">💾 Simpan key</button>
         <label style="margin-top:10px">🎛️ Mode AI (pilih model yang dipakai)</label>
         <select id="ai-mode" style="width:100%;padding:7px;border-radius:6px;border:1px solid #444;background:#1b1b1b;color:#eee;font-size:12px">
-            <option value="groq" selected>🔹 GROQ (default) — gpt-oss dulu kayak dulu, fallback pinter: Flash → Gemma 27B</option>
+            <option value="groq" selected>🟢 GROQ (default) — Llama-4/Qwen Groq dulu (tanpa gpt-oss), fallback Gemini</option>
             <option value="quality">🧠 QUALITY — Flash dulu → Gemma 27B → lite (paling pintar)</option>
             <option value="gemma">💎 GEMMA — Gemma 3 27B duluan (pinter, ±7000 soal/hari, vision)</option>
             <option value="fast">⚡ FAST — Flash-Lite duluan (ngebut, gak terlalu pintar)</option>
@@ -50,6 +50,7 @@
         <label style="margin-top:10px">🌐 Sumber jawaban</label>
         <select id="ai-backend" style="width:100%;padding:7px;border-radius:6px;border:1px solid #444;background:#1b1b1b;color:#eee;font-size:12px">
             <option value="puter">🟠 PUTER ONLY — pakai akun Puter lo langsung (gpt-5.4-mini pintar; irit 120/hari)</option>
+            <option value="groq">🟢 GROQ (key) — ANSWER ONLY: jawab langsung dari soal TANPA search (cepat); soal gambar dibaca vision Llama-4; isi key Groq di atas dulu; tanpa gpt-oss; mentok → Gemini</option>
             <option value="geminitab">🖥️ LAYAR GEMINI — klik ▶ → buka tab AI Google &amp; AI otomatis nulis jawaban (gratis akun Google; klik lagi layar tetap)</option>
             <option value="gemini">🧠 GEMINI UTAMA — tombol abu-abu ▶ kirim SEMUA soal ke Gemini (paling pintar + BACA GAMBAR; Groq cadangan)</option>
             <option value="auto" selected>🤖 AI + Google Search (butuh key — paling akurat, semua tipe soal)</option>
