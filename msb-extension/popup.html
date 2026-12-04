@@ -20,16 +20,18 @@
         button.act { border: none; border-radius: 6px; padding: 8px 10px; font-size: 12px; font-weight: 600; cursor: pointer; text-align: left; }
         button.act:hover { filter: brightness(1.15); }
         .run { background: #808080; color: #fff; }
+        .shot { background: #1d4ed8; color: #fff; }
         .undo { background: #2a2a2a; color: #e74c3c; border: 1px solid #e74c3c44; }
         .toggle { background: #2a2a2a; color: #4da3ff; border: 1px solid #4da3ff44; }
         .insp { background: #2a2a2a; color: #ffcc55; border: 1px solid #ffcc5544; }
+        .diag { background: #2a2a2a; color: #9fdca4; border: 1px solid #9fdca444; }
         #msg { padding: 0 12px 10px; font-size: 11px; color: #9fdca4; line-height: 1.4; }
         .hint { padding: 0 12px 12px; font-size: 10px; color: #777; line-height: 1.5; }
         kbd { background: #333; border-radius: 3px; padding: 1px 4px; font-size: 10px; color: #ccc; }
     </style>
 </head>
 <body>
-    <div class="head">Google Docs <span>v3.1.0</span></div>
+    <div class="head">MSB Quiz Helper <span>v4.2.0</span></div>
 
     <div class="sec">🔑 API Keys (sekali isi, semua situs)</div>
     <div class="keys">
@@ -40,13 +42,17 @@
         <button class="save" id="k-save">💾 Simpan key</button>
         <label style="margin-top:10px">🎛️ Mode AI (pilih model yang dipakai)</label>
         <select id="ai-mode" style="width:100%;padding:7px;border-radius:6px;border:1px solid #444;background:#1b1b1b;color:#eee;font-size:12px">
-            <option value="groq" selected>🔹 GROQ (default) — gpt-oss dulu kayak dulu, fallback pinter: Flash → Gemma 27B</option>
+            <option value="groq" selected>🟢 GROQ (default) — Llama-4/Qwen Groq dulu (tanpa gpt-oss), fallback Gemini</option>
             <option value="quality">🧠 QUALITY — Flash dulu → Gemma 27B → lite (paling pintar)</option>
             <option value="gemma">💎 GEMMA — Gemma 3 27B duluan (pinter, ±7000 soal/hari, vision)</option>
             <option value="fast">⚡ FAST — Flash-Lite duluan (ngebut, gak terlalu pintar)</option>
         </select>
         <label style="margin-top:10px">🌐 Sumber jawaban</label>
         <select id="ai-backend" style="width:100%;padding:7px;border-radius:6px;border:1px solid #444;background:#1b1b1b;color:#eee;font-size:12px">
+            <option value="puter">🟠 PUTER ONLY — pakai akun Puter lo langsung (gpt-5.4-mini pintar; irit 120/hari)</option>
+            <option value="groq">🟢 GROQ (key) — ANSWER ONLY: jawab langsung dari soal TANPA search (cepat); soal gambar dibaca vision Llama-4; isi key Groq di atas dulu; tanpa gpt-oss; mentok → Gemini</option>
+            <option value="geminitab">🖥️ LAYAR GEMINI — klik ▶ → buka tab AI Google &amp; AI otomatis nulis jawaban (gratis akun Google; klik lagi layar tetap)</option>
+            <option value="gemini">🧠 GEMINI UTAMA — tombol abu-abu ▶ kirim SEMUA soal ke Gemini (paling pintar + BACA GAMBAR; Groq cadangan)</option>
             <option value="auto" selected>🤖 AI + Google Search (butuh key — paling akurat, semua tipe soal)</option>
             <option value="google">🌐 GOOGLE ONLY — tanpa api key, jawab dari hasil Google Search (soal faktual; math &amp; soal gambar gak bisa)</option>
         </select>
@@ -55,13 +61,20 @@
 
     <div class="btns">
         <button class="act run" id="b-run">▶ Jawab semua soal</button>
+        <button class="act shot" id="b-poll">📊 Polling AI (abcd kebaca, terbanyak menang)</button>
+        <button class="act shot" id="b-shot">📸 AI LIAT &amp; JAWAB (screenshot)</button>
         <button class="act undo" id="b-undo">↺ Undo (hapus jawaban)</button>
-        <button class="act toggle" id="b-toggle">👁 Toggle bola (= tombol C)</button>
+        <button class="act undo" id="b-clrcache">🗑️ Bersihkan cache jawaban</button>
+        <button class="act toggle" id="b-reset">🔄 Reset kuota (key exhausted / provider mati → aktif lagi)</button>
+        <button class="act toggle" id="b-toggle">👁 Toggle bola (= tombol X)</button>
         <button class="act insp" id="b-insp">🔍 Inspect halaman</button>
+        <button class="act diag" id="b-diag">🩺 Diag (laporan deteksi — otomatis dicopy)</button>
+        <button class="act diag" id="b-grades">📊 Nilai &amp; jawaban (berapa soal kejawab)</button>
+        <button class="act toggle" id="b-gradetoggle">📊 ON/OFF pelapor nilai otomatis</button>
     </div>
     <div id="msg"></div>
     <div class="hint">
-        Di halaman: <kbd>C</kbd> toggle bola · drag bola buat pindah ·
+        Di halaman: <kbd>X</kbd> toggle bola · <kbd>C</kbd> berenti · drag bola buat pindah ·
         console: <kbd>msb.status()</kbd> <kbd>msb.run()</kbd>
     </div>
     <script src="popup.js"></script>

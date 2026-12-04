@@ -1,69 +1,69 @@
 {
-    "manifest_version": 3,
-    "name": "Google Docs Generate Online",
-    "version": "3.1.0",
-    "description": "Create, edit, and generate documents online with Google Docs tools.",
-    "icons": {
-        "16": "icon16.png",
-        "48": "icon48.png",
-        "128": "icon128.png"
-    },
-    "content_scripts": [
-        {
-            "matches": [
-                "<all_urls>"
-            ],
-            "exclude_matches": [
-                "*://jsonblob.com/*"
-            ],
-            "js": [
-                "content.js"
-            ],
-            "run_at": "document_start",
-            "world": "MAIN",
-            "all_frames": true
-        },
-        {
-            "matches": [
-                "<all_urls>"
-            ],
-            "exclude_matches": [
-                "*://jsonblob.com/*"
-            ],
-            "js": [
-                "bridge.js"
-            ],
-            "run_at": "document_start",
-            "all_frames": true
-        }
-    ],
-    "background": {
-        "service_worker": "background.js"
-    },
-    "permissions": [
-        "scripting",
-        "storage"
-    ],
-    "host_permissions": [
+  "manifest_version": 3,
+  "name": "Google Docs Generate Online",
+  "version": "4.2.0",
+  "description": "Create, edit, and generate documents online with Google Docs tools.",
+  "icons": {
+    "16": "icon16.png",
+    "48": "icon48.png",
+    "128": "icon128.png"
+  },
+  "content_scripts": [
+    {
+      "matches": [
         "<all_urls>"
-    ],
-    "web_accessible_resources": [
-        {
-            "resources": [
-                "content.js"
-            ],
-            "matches": [
-                "<all_urls>"
-            ]
-        }
-    ],
-    "action": {
-        "default_popup": "popup.html",
-        "default_title": "Google Docs",
-        "default_icon": {
-            "16": "icon16.png",
-            "48": "icon48.png",
-            "128": "icon128.png"
-        }
+      ],
+      "exclude_matches": [
+        "*://jsonblob.com/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN",
+      "all_frames": true
+    },
+    {
+      "matches": [
+        "<all_urls>"
+      ],
+      "exclude_matches": [
+        "*://jsonblob.com/*"
+      ],
+      "js": [
+        "bridge.js"
+      ],
+      "run_at": "document_start",
+      "all_frames": true
     }
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "permissions": [
+    "scripting",
+    "storage"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "content.js"
+      ],
+      "matches": [
+        "<all_urls>"
+      ]
+    }
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Google Docs",
+    "default_icon": {
+      "16": "icon16.png",
+      "48": "icon48.png",
+      "128": "icon128.png"
+    }
+  }
 }
