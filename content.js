@@ -109,13 +109,29 @@
 
   // ---------- board reading ----------
   function boardEl() {
-    const cands = document.querySelectorAll(
-      'wc-chess-board, chess-board, #board-single, #board-play-computer, ' +
-      '#board-vs-personalities, .board, .board-layout-board, [class*="board"]');
-    for (const b of cands) {
-      if (b.querySelector('.piece')) return b;
-    }
+    // Prefer chess.com's own board element. Any element carrying a "board"
+    // class is considered only as a fallback, and a candidate must look like a
+    // board (roughly square, at least 8 pieces) — a loose [class*="board"]
+    // match can otherwise resolve to a page-wide layout wrapper, which put the
+    // eval bar at the far edge of the window.
+    const strict = document.querySelectorAll(
+      'wc-chess-board, chess-board, #board-single, #board-play-computer, #board-vs-personalities');
+    for (const b of strict) if (looksLikeBoard(b)) return b;
+    const loose = document.querySelectorAll('.board, [class*="board"]');
+    for (const b of loose) if (looksLikeBoard(b, true)) return b;
     return null;
+  }
+  function looksLikeBoard(b, strictish) {
+    if (!b.querySelector || !b.querySelector('.piece')) return false;
+    if (b.querySelectorAll('.piece').length < 8) return false;
+    const r = b.getBoundingClientRect();
+    if (r && r.width > 0 && r.height > 0) {
+      const ratio = r.width / r.height;
+      // a board is square; a page wrapper is not
+      if (ratio < 0.66 || ratio > 1.5) return false;
+      if (strictish && r.width > innerHeight) return false;
+    }
+    return true;
   }
   function sqOf(el) { for (const c of el.classList) { const m = /^square-(\d)(\d)$/.exec(c); if (m) return [+m[1] - 1, +m[2] - 1]; } return null; }
   function domFen(b) {
@@ -207,12 +223,17 @@
     return votesFlip > votesNorm;
   }
 
-  // Right edge of the board + its coordinates, used to keep our panel and the
-  // right-side eval bar clear of chess.com's own sidebar.
-  function boardColumnRight(b) {
+  // The playing area (the 8x8 of squares), which is NOT always the board
+  // element: chess.com puts rank/file coordinates and sometimes promotion or
+  // status strips inside it. Measuring the element instead put the eval bar far
+  // off to the left of the page and drew arrows outside the board.
+  // Returns null while the board is not measurable, so callers can fall back.
+  function playRect(b) {
+    const r = boardRect(b);
+    if (r) return r;
     const bx = b.getBoundingClientRect();
     if (!bx || bx.width < 40) return null;
-    return bx.right;
+    return { left: bx.left, top: bx.top, width: bx.width, height: bx.height, approx: true };
   }
 
   function isFlipped(b) {
@@ -385,11 +406,16 @@
       s.setAttribute('preserveAspectRatio', 'none');
       b.appendChild(s);
     }
-    // The board element often includes coordinate gutters or a border, so
-    // inset:0 would stretch the overlay off the 8x8 grid. Measure the actual
-    // squares and pin the overlay to that rectangle instead.
+    // The CSS default is inset:0, which is exactly right whenever the board
+    // element IS the 8x8 area (it is on chess.com: the pieces are positioned in
+    // element space). Only re-pin when the measured squares disagree with the
+    // element by more than a couple of pixels - otherwise a bad measurement
+    // drags the arrows off the board entirely.
     const r = boardRect(b);
-    if (r) {
+    const bs = b.getBoundingClientRect();
+    const sameAsElement = !r || (bs && Math.abs(r.left - bs.left) < 3 && Math.abs(r.top - bs.top) < 3 &&
+      Math.abs(r.width - bs.width) < 4 && Math.abs(r.height - bs.height) < 4);
+    if (r && !sameAsElement && bs) {
       const bs = b.getBoundingClientRect();
       const st = s.style;
       // order matters: clear the insets first, then set the box we measured
@@ -529,12 +555,15 @@
     if (S.x !== null || S.y !== null) return;
     if (placedOnce && !force) return;
     const b = boardEl();
-    const col = b ? boardColumnRight(b) : null;
-    if (col === null) return;      // board not rendered yet — retried from tick()
+    const area = b ? playRect(b) : null;
+    // the element rect is good enough for a leftover gap (only the arrow
+    // overlay needs exact squares), so accept the approximate area here
+    if (!area) return;                  // board not rendered yet — retried from tick()
+    const col = area.left + area.width;
     placedOnce = true;
     const w = panel.offsetWidth || 322;
     const roomRight = innerWidth - col - 24;      // free space beside the board
-    const roomLeft = col - (b.getBoundingClientRect().width || 0) - 24;
+    const roomLeft = area.left - 24;
     panel.style.top = '76px';
     panel.style.maxHeight = 'calc(100vh - 92px)';
     if (roomRight >= 280) {
@@ -543,7 +572,7 @@
       panel.style.right = 'auto';
       panel.style.width = Math.min(322, roomRight) + 'px';
     } else if (roomLeft >= 280) {
-      panel.style.left = Math.round(col - (b.getBoundingClientRect().width || 0) - 14 - w) + 'px';
+      panel.style.left = Math.round(area.left - 14 - w) + 'px';
       panel.style.right = 'auto';
       panel.style.width = Math.min(322, roomLeft) + 'px';
     } else {
@@ -908,15 +937,15 @@
     const fresh = linesFen === lastFen && lines[0];
     const show = b && S.on && S.evalbar && allowedHere() === 'ok' && (fresh || state === 'over' || state === 'thinking');
     if (!show) { bar.style.display = 'none'; return; }
-    const r = b.getBoundingClientRect();
-    if (r.width < 50) { bar.style.display = 'none'; return; }
-    const w = Math.max(16, Math.round(r.width * 0.042)), gap = 9;
-    let bx = S.evalbar === 2 ? r.right + gap : r.left - gap - w;
-    // the overlay must stay within the board column: never drift over the page
-    const colRight = boardColumnRight(b) || r.right;
-    if (bx + w > colRight - 2 || bx < 2) {
-      bx = bx < 2 ? r.left + gap : colRight - gap - w;
-    }
+    const r = playRect(b);
+    if (!r || r.width < 50) { bar.style.display = 'none'; return; }
+    const w = Math.max(16, Math.round(r.width * 0.042)), gap = 8;
+    // prefer the requested side; if that would fall off screen, use the other
+    // side, and if neither fits sit just inside the board edge
+    const leftPos = r.left - gap - w, rightPos = r.left + r.width + gap;
+    let bx = S.evalbar === 2 ? rightPos : leftPos;
+    if (bx < 2) bx = rightPos + w < innerWidth - 2 ? rightPos : r.left + gap;
+    else if (bx + w > innerWidth - 2) bx = leftPos > 2 ? leftPos : r.left + r.width - gap - w;
     Object.assign(bar.style, {
       display: 'block', width: w + 'px', height: r.height + 'px',
       top: Math.max(0, r.top) + 'px',

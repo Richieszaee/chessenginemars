@@ -135,6 +135,19 @@ python3 -m http.server 8080
 The preview stubs `chrome.*` and the engine, but runs the real `content.js`, `review.js` and
 `content.css`, so you can see every label without touching chess.com.
 
+## What's new in 2.5.2
+
+* **Eval bar is back beside the board.** It was measuring the whole board element, which on some
+  layouts is a page-wide container, so the bar ended up pinned to the far edge of the window. The bar
+  now measures the playing area, prefers the requested side, and falls back to the other side (then
+  just inside the board edge) rather than ever going off-screen.
+* **Arrows can no longer leave the board.** A bad square measurement used to re-pin the arrow layer
+  to a wrong rectangle, which drew arrows outside the board entirely. The layer now stays on its CSS
+  default unless the measured squares genuinely differ from the board element.
+* **The board lookup can't grab a layout wrapper.** A loose `[class*="board"]` match could resolve to
+  a page-sized element; candidates must now be roughly square with at least 8 pieces, and chess.com's
+  own board element is always preferred.
+
 ## What's new in 2.5.1
 
 * **Arrows are no longer mirrored.** Orientation was taken from chess.com's option object, which on
