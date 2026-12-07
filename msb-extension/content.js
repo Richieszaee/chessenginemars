@@ -1,8 +1,16 @@
 /* ============================================================
-   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v4.2.0
+   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v4.3.0
    Content script world:MAIN. Key diisi lewat POPUP (chrome.storage
    → bridge.js → postMessage) — berlaku di semua situs (Quizizz/
    Wayground, Extraordinary CBT, Moodle, Google Forms).
+   v4.3.0 ⚪ TITIK TRANSPARAN (user: 'tombol abu2 jadi transparan,
+   gui-nya segeda titik kayak toggle kecil, tapi hitbox-nya sama
+   kayak abu2'):
+   - Visual bola = TITIK kecil (9px) SEMI-TRANSPARAN (abu muda;
+     ↺ titik merah muda, 📊 titik biru muda) — glyph/emoji ILANG.
+   - HITBOX TETAP 28×28 persis bola abu-abu lama (mudah diklik,
+     susah keliatan); hover → titik memudar jadi jelas sebentar.
+   - Badge counter & semua fungsi (run/undo/poll) gak berubah.
    v4.2.0 🟢 GROQ DIBENERIN (user: 'katanya temen groq key-nya bagus —
    yang dulu pake groq aja kayaknya, tapi di benerin'):
    1. 🐛 BUG lama kebongkar: listener msb_keys masih allowlist era lama
@@ -548,7 +556,7 @@
     /* CACHE VERSIONING: ganti logika jawaban = naikin ini → cache lama auto-dibuang
        (jawaban lama yang salah gak kepake lagi). Harus ikut versi script. */
     const CACHE_VER = 'msb-v3.7.0';   // 🟣 v3.7.0: kandidat keyless ganti (Gemini-flash-lite & Gemma masuk) → jawaban era lama gak diputer ulang   // 🤝 v3.5.0: konsensus AI = mesin jawaban ganti (jawaban solo era lama gak diputar ulang)   // 🗑️ v3.2.6: mesin keyless GANTI TOTAL (roster duck.ai 2026 + Pollinations) → jawaban era lama (disimpan dgn conf tinggi tapi SALAH) dibuang semua — dulu 'jawabannya tetep salah' karena jawaban salah lama terus diputar ulang dari cache
-    const SCRIPT_VER = '4.2.0';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
+    const SCRIPT_VER = '4.3.0';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
 
     /* =========================================================================
        KUOTA / KEY STATE (MODE UNLIMITED)
@@ -700,12 +708,19 @@
        ========================================================================= */
     const STYLES = `
         #msb-container { position: fixed; bottom: 16px; right: 16px; display: flex; flex-direction: column; gap: 8px; z-index: 999998; user-select: none; -webkit-tap-highlight-color: transparent; }
-        .msb-btn { width: 28px; height: 28px; border-radius: 50%; border: none; cursor: pointer; padding: 0; transition: transform 0.15s ease, background 0.2s ease; display: flex; align-items: center; justify-content: center; font-family: -apple-system, 'Segoe UI', Arial, sans-serif; font-size: 15px; font-weight: 700; position: relative; }
-        .msb-btn:hover { transform: scale(1.1); }
+        .msb-btn { width: 28px; height: 28px; border-radius: 50%; border: none; cursor: pointer; padding: 0; transition: transform 0.15s ease, background 0.2s ease; display: flex; align-items: center; justify-content: center; font-family: -apple-system, 'Segoe UI', Arial, sans-serif; font-size: 0; font-weight: 700; position: relative; background: transparent; box-shadow: none; }
+        .msb-btn::before { content: ''; width: 9px; height: 9px; border-radius: 50%; display: block; margin: 0 auto; transition: background 0.2s ease; }   /* ⚪ v4.3.0: visual segeda TITIK — hitbox tetap 28×28 (sama kayak bola abu-abu) */
+        .msb-btn:hover { transform: scale(1.15); }
         .msb-btn:active { transform: scale(0.9); }
-        #msb-btn-answer { background: #808080; box-shadow: 0 3px 10px rgba(0,0,0,0.25); color: transparent; }
-        #msb-btn-undo { background: #ffffff; border: 1.5px solid #e74c3c; color: #e74c3c; box-shadow: 0 3px 10px rgba(231,76,60,0.2); }
-        #msb-btn-undo:hover { background: #fff5f5; }
+        #msb-btn-answer { color: transparent; }
+        #msb-btn-answer::before { background: rgba(110,110,110,0.42); }   /* titik abu TRANSPARAN */
+        #msb-btn-answer:hover::before { background: rgba(110,110,110,0.85); }
+        #msb-btn-undo { color: transparent; }
+        #msb-btn-undo::before { background: rgba(231,76,60,0.38); }   /* titik merah muda (undo) */
+        #msb-btn-undo:hover::before { background: rgba(231,76,60,0.85); }
+        #msb-btn-shot { color: transparent; }
+        #msb-btn-shot::before { background: rgba(33,150,243,0.38); }   /* titik biru muda (polling) */
+        #msb-btn-shot:hover::before { background: rgba(33,150,243,0.85); }
         #msb-badge { position: absolute; top: -4px; right: -4px; background: #fff; color: #000; font-size: 7px; font-weight: 800; padding: 1px 3px; border-radius: 6px; min-width: 11px; height: 11px; display: flex; align-items: center; justify-content: center; border: 1px solid #666; line-height: 1; font-family: -apple-system, 'Segoe UI', Arial, sans-serif; }
         #msb-badge.hidden { display: none; }
         .msb-toast { position: fixed; top: 16px; right: 16px; padding: 8px 14px; border-radius: 6px; color: white; font-family: -apple-system, 'Segoe UI', Arial, sans-serif; font-size: 11px; font-weight: 500; z-index: 1000000; box-shadow: 0 3px 14px rgba(0,0,0,0.2); max-width: 340px; line-height: 1.35; animation: msbSlideIn 0.22s ease; background: #0a0a0a; border: 1px solid #333; }
