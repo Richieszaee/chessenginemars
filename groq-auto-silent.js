@@ -1,40 +1,36 @@
 // ==UserScript==
-// @name         MSB Groq Auto Silent — Moodle (VERSI KEYLESS — isi KEY dulu, 1 baris)
+// @name         MSB Groq Auto Silent — UNIVERSAL (VERSI KEYLESS — isi KEY dulu, 1 baris)
 // @namespace    msb.groq.auto
-// @version      2.1.0
-// @description  🟢 SILENT TOTAL — nol GUI DITAMBAH sama sekali: refresh → AI jawab DULU (auto-pilih di form). Salah → tanya ulang; bener → beres. Groq only · vision Scout.
+// @version      2.2.0
+// @description  🟢 SILENT — nol GUI, nol console: refresh → AI jawab DULU. Deteksi soal UNIVERSAL (Moodle/CBT/Google Forms/Quizizz/web apapun). Salah → tanya ulang; bener → beres. Groq only · vision Scout.
 // @author       MSB
 // @match        *://*/*
 // @grant        none
 // @run-at       document-end
 // ==/UserScript==
-/* ⭐⭐ SEBELUM DIPAKAI: edit baris const KEY = 'ISI_KEY_GROQ_LO_DISINI' → ganti jadi key Groq lo (gsk_...). Pasang sekali via TAMPERMONKEY (biar tiap refresh langsung jalan — AI jawab dulu,
-      tanpa console keliatan, tanpa GUI): buat userscript baru → paste SEMUA file ini → save.
-   Inject console juga bisa (F12 → paste) tapi mati pas halaman ke-refresh.
-   TAMPILAN (v2.1.0, user: 'gak boleh ada gui yang di add sama sekali'):
-     · NOL panel, NOL kotak, NOL highlight/outline, NOL elemen GUI apapun.
-     · Pilihan AI langsung ke-set di form (kayak lo klik sendiri).
-     · Tulisan ⏱ time kecil = TEKS POLOS nempel di soal (tanpa kotak/background) —
-       bener → ilang; salah → stay + tanya ulang.
-   Gak mau ada tulisan itu juga? hapus/ubah fungsi setBadge jadi kosong. */
+/* ⭐⭐ SEBELUM DIPAKAI: edit baris const KEY = 'ISI_KEY_GROQ_LO_DISINI' → ganti jadi key Groq lo (gsk_...).
+   Pasang via TAMPERMONKEY → tiap refresh AI jawab duluan. TAMPILAN: NOL GUI apapun —
+   jejak cuma tulisan ⏱ time kecil (teks polos) di soal: bener → ilang; salah → stay + tanya ulang.
+   v2.2.0: deteksi soal UNIVERSAL — gak cuma Moodle (.que): grup radio/checkbox/dropdown by NAME
+   (Google Forms, CBT custom, Quizizz, web apapun). Debug: __msbGroq.state() */
 (function () {
     'use strict';
     if (window.__msbGroqAuto) return;
     window.__msbGroqAuto = true;
 
     /* ================= KONFIG ================= */
-    const KEY = 'ISI_KEY_GROQ_LO_DISINI';   // ⭐⭐ WAJIB: ganti teks ini jadi key Groq lo (gratis: console.groq.com/keys, bentuknya gsk_...) — key GAK dibake di versi GitHub (dilarang masuk git publik)
+    const KEY = 'ISI_KEY_GROQ_LO_DISINI';   // ⭐⭐ WAJIB: ganti teks ini jadi key Groq lo (gratis: console.groq.com/keys, bentuknya gsk_...) — key GAK dibake di versi GitHub
     const API = 'https://api.groq.com/openai/v1/chat/completions';
-    const MODELS = ['qwen/qwen3.8-27b', 'llama-3.3-70b-versatile', 'kimi-k2-instruct', 'meta-llama/llama-4-maverick-17b-128e-instruct', 'meta-llama/llama-4-scout-17b-16e-instruct', 'deepseek-r1-distill-llama-70b', 'groq/compound-mini'];   // 🚫 tanpa gpt-oss
-    const VISION = ['meta-llama/llama-4-scout-17b-16e-instruct', 'meta-llama/llama-4-maverick-17b-128e-instruct'];   // 👁️ multimodal
+    const MODELS = ['qwen/qwen3.8-27b', 'llama-3.3-70b-versatile', 'kimi-k2-instruct', 'meta-llama/llama-4-maverick-17b-128e-instruct', 'meta-llama/llama-4-scout-17b-16e-instruct', 'deepseek-r1-distill-llama-70b', 'groq/compound-mini'];
+    const VISION = ['meta-llama/llama-4-scout-17b-16e-instruct', 'meta-llama/llama-4-maverick-17b-128e-instruct'];
     const GAP_MS = 1500;
     const MAX_CALLS = 150;
-    const VER = '2.1.0';
+    const VER = '2.2.0';
 
     const S = { calls: 0, lastCall: 0, cache: new Map(), inflight: null, cur: null, wrong: new Map(), dead: new Set(), t0: 0 };
 
-    /* ================= TULISAN TIME (jejak satu-satunya — inline di soal, BUKAN GUI) ================= */
-    function quizTimeLeft() {   // sisa waktu quiz Moodle (element .timer / #quiz-timer)
+    /* ================= TULISAN TIME (teks polos — bukan GUI) ================= */
+    function quizTimeLeft() {
         const el = document.querySelector('#quiz-timer, .timer');
         if (!el) return null;
         const m = ((el.innerText || el.textContent || '')).match(/(\d{1,2}:)?\d{1,2}:\d{2}/);
@@ -43,11 +39,11 @@
     function badgeEl(que, make) {
         let b = que.querySelector('.msb-time');
         if (!b && make) {
-            const host = que.querySelector('.qtext') || que.querySelector('.formulation');
+            const host = que.querySelector('.qtext') || que.querySelector('[class*="question" i]') || que.querySelector('[role="heading"]') || que.firstElementChild || que;
             b = document.createElement('span');
             b.className = 'msb-time';
-            b.style.cssText = 'font:600 11px/1.4 system-ui,Segoe UI,Arial;vertical-align:middle;white-space:nowrap';   // v2.1.0: TEKS POLOS — nol kotak/background/padding (bukan GUI)
-            if (host && host.insertAdjacentElement) host.insertAdjacentElement('afterend', b); else que.appendChild(b);   // 🩹 v2.0.1: SIBLING sesudah .qtext — dulu DI DALAM .qtext → badge kebaca bagian soal → hash gak stabil (cache meleset, konteks salah gak nempel)
+            b.style.cssText = 'font:600 11px/1.4 system-ui,Segoe UI,Arial;vertical-align:middle;white-space:nowrap';   // TEKS POLOS — nol kotak/background (bukan GUI)
+            if (host.insertAdjacentElement) host.insertAdjacentElement('afterend', b); else que.appendChild(b);
         }
         return b || null;
     }
@@ -56,11 +52,10 @@
         if (!b) return;
         b.innerHTML = html;
         b.style.display = '';
-        b.style.color = bad ? '#b3432e' : '';   // v2.1.0: salah = merah polos; normal = ikut warna halaman (nol styling GUI)
+        b.style.color = bad ? '#b3432e' : '';
     }
     function hideBadge(que) { const b = badgeEl(que, false); if (b) b.style.display = 'none'; }
-    /* v2.1.0: BENER → tulisan time aja yang ilang (pilihan di form tetap ke-set, tanpa highlight). */
-    function tickBadge() {   // ⏱ update tiap detik: sisa waktu Moodle, atau lama AI jawab
+    function tickBadge() {
         const que = S.cur;
         if (!que || !que.querySelector) return;
         const b = badgeEl(que, false);
@@ -73,18 +68,75 @@
     }
     setInterval(tickBadge, 1000);
 
-    /* ================= PARSER SOAL MOODLE ================= */
-    function parseQuestion(queEl) {
-        if (!queEl) return null;
+    /* ================= DETEKSI UNIVERSAL (situs apapun, gak cuma Moodle) ================= */
+    function isNoiseName(n) { return /search|cari|login|email|pass|filter|comment|komentar|captcha|newsletter|subscribe|otp/i.test(n || ''); }
+    function labelForInput(el) {
+        const lab = el.closest('label') || (el.id && document.querySelector('label[for="' + el.id + '"]')) || el.parentElement;
+        return ((lab && (lab.innerText || lab.textContent)) || '').replace(/\s+/g, ' ').trim();
+    }
+    function containerFor(els) {
+        const SEL = '[role=listitem],[id^="question-"],.que,[class*="question" i],[class*="soal" i],[class*="pertanyaan" i]';
+        for (const el of els) {
+            let c = el.closest ? el.closest(SEL) : null;
+            while (c) {
+                if (els.every(e => c.contains(e)) && c.querySelectorAll('input,select').length <= els.length + 8) return c;
+                c = c.parentElement ? c.parentElement.closest(SEL) : null;
+            }
+        }
+        let c = els[0];
+        while (c.parentElement && !els.every(e => c.contains(e))) c = c.parentElement;
+        return c;
+    }
+    function cleanText(el) {
+        const tmp = el.cloneNode(true);
+        tmp.querySelectorAll('.msb-time,script,style,select,input,button,textarea').forEach(x => x.remove());
+        return ((tmp.innerText || tmp.textContent || '')).replace(/\s+/g, ' ').trim();
+    }
+    function universalQuestions() {
+        const groups = new Map();
+        Array.from(document.querySelectorAll('input[type=radio],input[type=checkbox],select,input[type=text]')).forEach((el) => {
+            if (el.disabled) return;
+            const name = el.name || el.id || '';
+            if (!name || isNoiseName(name)) return;
+            const key = (el.tagName === 'SELECT' || el.type === 'text' ? 'S|' : 'C|') + name;
+            if (!groups.has(key)) groups.set(key, []);
+            groups.get(key).push(el);
+        });
+        const out = [];
+        groups.forEach((els, key) => {
+            const first = els[0];
+            const options = []; const textInputs = [];
+            if (first.tagName === 'SELECT') {
+                if (els.length > 3) return;
+                Array.from(first.options).forEach((o, k) => { const t = o.text.trim(); if (t && !/choose|pilih|^\s*$/i.test(t)) options.push({ el: first, type: 'select', label: t, optIndex: k, checked: first.selectedIndex === k }); });
+                if (options.length < 2) return;
+            } else if (first.type === 'text') {
+                els.forEach(el => textInputs.push({ el, value: el.value || '' }));
+            } else {
+                if (els.length < 2) return;
+                els.forEach(el => options.push({ el, type: el.type === 'radio' ? 'radio' : 'check', label: labelForInput(el), checked: !!el.checked }));
+            }
+            const container = containerFor(els);
+            if (!container) return;
+            const labels = options.map(o => o.label).filter(l => l && l.length > 3);
+            let t = cleanText(container);
+            labels.forEach(l => { const i = t.indexOf(l); if (i >= 0 && i < 500) t = t.substring(0, i) + ' ' + t.substring(i + l.length); });
+            t = t.replace(/\s+/g, ' ').trim().substring(0, 1200);
+            if (!t || t.length < 6) return;
+            out.push({ container, text: t, options, textInputs, imgs: Array.from(container.querySelectorAll('img')).map(i => i.src).filter(Boolean).slice(0, 3), open: textInputs.length > 0 && !options.length });
+        });
+        return out;
+    }
+    function parseMoodle(queEl) {
         const qtext = queEl.querySelector('.qtext') || queEl.querySelector('.formulation');
         let text = '';
         if (qtext) {
             const tmp = qtext.cloneNode(true);
-            tmp.querySelectorAll('.msb-time').forEach(x => x.remove());   // 🩹 v2.0.1: badge GAK ikut kebaca soal
+            tmp.querySelectorAll('.msb-time').forEach(x => x.remove());
             text = (tmp.innerText || tmp.textContent || '').replace(/\s+/g, ' ').trim().substring(0, 1200);
         } else text = (queEl.innerText || '').replace(/\s+/g, ' ').trim().substring(0, 1200);
         if (!text) return null;
-        const images = Array.from(queEl.querySelectorAll('.qtext img, .formulation img')).map(i => i.src || i.getAttribute('src')).filter(Boolean).filter(s => !s.startsWith('data:')).slice(0, 3);
+        const images = Array.from(queEl.querySelectorAll('.qtext img, .formulation img')).map(i => i.src).filter(Boolean).filter(s => !s.startsWith('data:')).slice(0, 3);
         const scope = queEl.querySelector('.formulation') || queEl;
         const options = []; const textInputs = [];
         Array.from(scope.querySelectorAll('input[type=radio], input[type=checkbox]')).forEach((el) => {
@@ -96,9 +148,21 @@
             if (!/answer|choose|sub/i.test(sel.name || sel.id || '')) return;
             Array.from(sel.options).forEach((o, k) => { const t = o.text.trim(); if (t && !/choose|pilih|^\s*$/i.test(t)) options.push({ el: sel, type: 'select', label: t, optIndex: k }); });
         });
-        Array.from(scope.querySelectorAll('input[type=text]')).forEach((el) => { if (/answer/i.test(el.name || '')) textInputs.push(el); });
+        Array.from(scope.querySelectorAll('input[type=text]')).forEach((el) => { if (/answer/i.test(el.name || '')) textInputs.push({ el }); });
         if (!options.length && !textInputs.length) return { text, images, options: [], textInputs: [], open: true };
         return { text, images, options, textInputs, open: false };
+    }
+    let UQ = null, UQ_TS = 0;
+    function uniCache() { if (!UQ || Date.now() - UQ_TS > 1500) { UQ = universalQuestions(); UQ_TS = Date.now(); } return UQ; }
+    function findContainers() {
+        const ques = Array.from(document.querySelectorAll('.que'));
+        if (ques.length) return ques;
+        return uniCache().map(u => u.container);
+    }
+    function detectQuestion(el) {
+        if (el.classList && el.classList.contains('que')) return parseMoodle(el);
+        const u = uniCache().find(x => x.container === el);
+        return u ? { text: u.text, images: u.imgs || [], options: u.options, textInputs: u.textInputs, open: u.open } : null;
     }
 
     /* ================= GAMBAR → DATAURL (vision) ================= */
@@ -160,7 +224,6 @@
         const L = m ? m.slice(0, 8) : [];
         return L.map(l => l.charCodeAt(0) - 65).filter(i => i >= 0 && i < q.options.length);
     }
-    /* v2.1.0: NOL outline/highlight — pilihan cukup ke-set di form, tanpa jejak visual tambahan */
     function applyAnswer(q, ans) {
         let hit = lettersOf(ans, q);
         if (!hit.length) {
@@ -170,8 +233,9 @@
         }
         if (q.open || (!q.options.length && q.textInputs.length)) {
             const el = q.textInputs[0]; if (!el) return false;
-            el.value = String(ans).replace(/^[A-Z][.,)]\s*/i, '').trim();
-            el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true }));
+            const inp = el.el || el;
+            inp.value = String(ans).replace(/^[A-Z][.,)]\s*/i, '').trim();
+            inp.dispatchEvent(new Event('input', { bubbles: true })); inp.dispatchEvent(new Event('change', { bubbles: true }));
             return true;
         }
         if (!hit.length) return false;
@@ -185,9 +249,9 @@
         return okAny;
     }
 
-    /* ================= SOLVE (silent — tanpa panel, tanpa console) ================= */
+    /* ================= SOLVE (silent) ================= */
     async function solve(queEl, force) {
-        const q = parseQuestion(queEl);
+        const q = detectQuestion(queEl);
         if (!q || !q.text) return;
         const h = hash(q.text);
         queEl.__msbHash = h;
@@ -197,7 +261,6 @@
         if (cached && !force) {
             queEl.__msbDone = true;
             applyAnswer(q, cached);
-            setBadge(queEl, '', false);
             const b = badgeEl(queEl, true); if (b) { b.dataset.ans = esc(String(cached).substring(0, 24)); b.dataset.time = quizTimeLeft() || 'cache'; tickBadge(); }
             return;
         }
@@ -213,14 +276,14 @@
             if (b) { b.dataset.ans = esc(String(r.answer).substring(0, 24)); b.dataset.warn = ''; b.dataset.time = quizTimeLeft() || ((Date.now() - S.t0) / 1000).toFixed(1) + ' dtk'; tickBadge(); }
         } else {
             const b = badgeEl(queEl, true);
-            if (b) { b.dataset.warn = '⚠ ' + esc((r && r.error) || 'gagal'); b.dataset.time = quizTimeLeft() || '…'; tickBadge(); }   // tetap stay
+            if (b) { b.dataset.warn = '⚠ ' + esc((r && r.error) || 'gagal'); b.dataset.time = quizTimeLeft() || '…'; tickBadge(); }
         }
     }
     function esc(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;'); }
 
-    /* ================= WATCHER: refresh/load → jawab dulu; salah → stay; bener → ilang ================= */
+    /* ================= WATCHER ================= */
     function pickCurrent() {
-        const ques = Array.from(document.querySelectorAll('.que'));
+        const ques = findContainers();
         if (!ques.length) return null;
         let best = null, bestVis = -1;
         ques.forEach((q) => { const r = q.getBoundingClientRect(); if (r.height <= 0) return; const vis = Math.max(0, Math.min(r.bottom, innerHeight) - Math.max(r.top, 0)); if (vis > bestVis) { bestVis = vis; best = q; } });
@@ -233,8 +296,8 @@
         if (cur !== S.cur) {
             S.cur = cur;
             if (cur.classList.contains('correct')) { hideBadge(cur); cur.__msbDone = true; return; }
-            if (cur.classList.contains('incorrect') || cur.classList.contains('partiallycorrect')) return;   // salah → badge tetap stay (dihandle MO)
-            if (!cur.__msbDone) solve(cur);   // soal (baru) → AI jawab dulu
+            if (cur.classList.contains('incorrect') || cur.classList.contains('partiallycorrect')) return;
+            if (!cur.__msbDone) solve(cur);
             else if (S.cache.get(cur.__msbHash)) solve(cur);
         }
     }
@@ -244,11 +307,11 @@
             const que = m.target && m.target.closest && m.target.closest('.que');
             if (!que) continue;
             if (m.type === 'attributes' && m.attributeName === 'class') {
-                if (que.classList.contains('correct')) { que.__msbDone = true; S.cur = que; hideBadge(que); }   // ✅ bener → tulisan time aja yang ilang (highlight tetap)
-                else if (que.classList.contains('incorrect') || que.classList.contains('partiallycorrect')) {   // ❌ salah → TETAP STAY + tanya ulang
+                if (que.classList.contains('correct')) { que.__msbDone = true; S.cur = que; hideBadge(que); }
+                else if (que.classList.contains('incorrect') || que.classList.contains('partiallycorrect')) {
                     const h = que.__msbHash; const prev = S.cache.get(h);
                     if (prev) {
-                        const q = parseQuestion(que) || { options: [] };
+                        const q = parseMoodle(que) || { options: [] };
                         const wl = lettersOf(prev, q).map(i => String.fromCharCode(65 + i));
                         S.wrong.set(h, wl); S.cache.delete(h);
                     }
@@ -258,7 +321,7 @@
                 }
             } else if (m.type === 'childList') {
                 const added = m.addedNodes && Array.from(m.addedNodes).find(n => n.classList && n.classList.contains('que'));
-                if (added || (m.target.closest && m.target.closest('.que'))) debounceTick(200);   // soal baru muncul → muncul lagi cepet
+                if (added || (m.target.closest && m.target.closest('.que'))) { UQ = null; debounceTick(200); }   // DOM berubah → cache universal di-flush
             }
         }
     });
@@ -268,8 +331,8 @@
         window.addEventListener('scroll', () => { clearTimeout(t); t = setTimeout(tick, 250); }, { passive: true });
         document.addEventListener('click', (e) => { if (e.target.closest && (e.target.closest('.qbtn') || e.target.closest('.qn') || e.target.closest('.quiznavbutton'))) debounceTick(350); });
         mo.observe(document.body, { attributes: true, attributeFilter: ['class'], subtree: true, childList: true, characterData: false });
-        debounceTick(400);   // refresh/load → AI jawab dulu
-        window.__msbGroq = { parse: parseQuestion, solve, ask: askGroq, apply: applyAnswer, tick, state: () => ({ ver: VER, calls: S.calls, cache: S.cache.size, dead: Array.from(S.dead), cur: !!S.cur, wrong: Array.from(S.wrong.keys()).length }) };
+        debounceTick(400);
+        window.__msbGroq = { parse: detectQuestion, solve, ask: askGroq, apply: applyAnswer, tick, state: () => ({ ver: VER, calls: S.calls, cache: S.cache.size, dead: Array.from(S.dead), cur: !!S.cur, wrong: Array.from(S.wrong.keys()).length }) };
     }
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start); else start();
 })();
