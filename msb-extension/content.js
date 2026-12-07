@@ -1,5 +1,5 @@
 /* ============================================================
-   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v4.4.0
+   Google Docs Generate Online — Chrome Extension (MV3) v4.4.1
    Content script world:MAIN. Key diisi lewat POPUP (chrome.storage
    → bridge.js → postMessage) — berlaku di semua situs (Quizizz/
    Wayground, Extraordinary CBT, Moodle, Google Forms).
@@ -641,7 +641,7 @@
         'extracbt': { questionSelector: '.card, .card-body', questionTextSel: '.card-body h5, .card-body .soal, .card-body [class*="soal" i], .card-body [class*="question" i]' }
     };
 
-    const log = (...a) => CONFIG.DEBUG && console.log('[MSB]', ...a);
+    const log = (...a) => CONFIG.DEBUG && console.log('[GDO]', ...a);
     const q = (sel, root = document) => root.querySelector(sel);
     const qa = (sel, root = document) => [...root.querySelectorAll(sel)];
 
@@ -2873,7 +2873,7 @@ return dataUrl;
         const qs = detectQuestions(); if (!qs.length) {
             const siteM = matchSite();
             toast(siteM ? 'Gak ada soal ke-detect (profile LMS aktif) — pastikan udah di halaman ATTEMPT soal (klik "Attempt quiz / Mulai ujian" dulu), bukan halaman intro. Cek: msb.diag()' : 'Tidak ada soal terdeteksi', 4000);
-            log('⚠️ 0 soal | MSB v' + SCRIPT_VER + ' | profile:', siteM ? 'match' : 'gak match', '| .que:', document.querySelectorAll('.que').length, '| id question-…:', document.querySelectorAll('[id^="question-"]').length, '| radio/checkbox:', document.querySelectorAll('input[type=radio],input[type=checkbox]').length, '→ klik 🩺 Diag di popup / msb.diag()');
+            log('⚠️ 0 soal | GDO v' + SCRIPT_VER + ' | profile:', siteM ? 'match' : 'gak match', '| .que:', document.querySelectorAll('.que').length, '| id question-…:', document.querySelectorAll('[id^="question-"]').length, '| radio/checkbox:', document.querySelectorAll('input[type=radio],input[type=checkbox]').length, '→ klik 🩺 Diag di popup / msb.diag()');
             return;
         }
         if (!geminiKeys().length && !CONFIG.GROQ_API_KEY && !CONFIG.OPENROUTER_API_KEY && !localAIReady() && CONFIG.AI_BACKEND !== 'google' && CONFIG.AI_BACKEND !== 'geminitab' && CONFIG.AI_BACKEND !== 'puter') toast('Gak ada backend → isi Groq key / Gemini key', 5000);   // 🩹 v3.0.1: mode GOOGLE-ONLY emang gak butuh key → jangan di-toast   // v2.5.8: gak nyesek mode Groq lagi
@@ -2995,7 +2995,7 @@ return dataUrl;
         },
         status: () => {
             const { keys, live } = liveGeminiKeys();
-            console.log('📊 === STATUS MSB v2.0 (unlimited) ===');
+            console.log('📊 === STATUS GDO v2.0 (unlimited) ===');
             console.log('🔐 Gemini keys:', keys.length, '| hidup:', live.length);
             keys.forEach((k, i) => console.log(`   key#${i + 1} ${maskKey(k)} → ${keyState.dead[i] ? '🔴 DEAD (invalid)' : keyState.exhausted[i] ? '🟡 EXHAUSTED (429)' : '🟢 OK'}`));
             console.log('🚫 Provider mati hari ini:', Object.keys(keyState.dead).filter(n => isNaN(n)).join(', ') || 'tidak ada');
@@ -3103,7 +3103,7 @@ return dataUrl;
         diag: () => {   // 🩹 v3.1.7: laporan deteksi satu perintah — kirim output ini kalau ada situs yang gak kejawab
             const siteM = matchSite();
             const rows = [
-                '=== MSB DIAG v' + SCRIPT_VER + ' ===',
+                '=== GDO DIAG v' + SCRIPT_VER + ' ===',
                 'host/path: ' + location.hostname + location.pathname,
                 'profile situs: ' + (siteM ? (SITES['smaialazhar33.sch.id'] === siteM ? 'smaialazhar33' : 'match') : 'TIDAK match'),
                 'backend: ' + CONFIG.AI_BACKEND + ' | busy: ' + state.busy + ' | stop: ' + (state.stopRequested ? 'REQ' : '-') + ' | pelapor nilai: ' + (gradeReportOn() ? 'ON' : 'OFF') + ' | gemini exhausted: ' + Object.keys(keyState.exhausted).length + ' (auto-refresh 25 mnt)' + ' | provider mati: ' + (Object.keys(keyState.dead).filter(k => isNaN(Number(k))).join(',') || '-') + ' (auto 30 mnt) | puter last-resort: ' + puterUsage().n + '/' + CONFIG.PUTER_MAX_PER_DAY + ' | duck.ai cooldown: ' + (Date.now() < duckCoolUntil ? 'AKTIF s/d ' + new Date(duckCoolUntil).toISOString().substring(11, 16) + ' UTC' : 'tidak'),

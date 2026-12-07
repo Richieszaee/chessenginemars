@@ -59,7 +59,7 @@
         for (const e of DISCOVERY) {
             if (ENGINES.some((x) => x.id === e.id)) continue;
             const h = await tryFetch(e.url(query));
-            if (h && e.ok(h)) { ENGINES.push(e); lastGood = e.id; console.log('[MSB bg] 🔄 engine baru ketemu & masuk rotasi permanen:', e.id); return { src: e.id, html: h }; }
+            if (h && e.ok(h)) { ENGINES.push(e); lastGood = e.id; console.log('[GDO] 🔄 engine baru ketemu & masuk rotasi permanen:', e.id); return { src: e.id, html: h }; }
         }
         return null;
     }
@@ -77,7 +77,7 @@
             if (h && (!e.bad || !e.bad(h)) && e.ok(h)) { lastGood = e.id; delete engineFail[e.id]; return { src: e.id, html: h }; }
             const f = engineFail[e.id] || (engineFail[e.id] = { n: 0, until: 0 });
             f.n++;
-            if (f.n >= 3) { f.until = Date.now() + ENGINE_COOLDOWN_MS; console.log('[MSB bg] 🔄', e.id, 'gagal ' + f.n + 'x → istirahat 10 mnt (auto-dicoba lagi)'); }
+            if (f.n >= 3) { f.until = Date.now() + ENGINE_COOLDOWN_MS; console.log('[GDO] 🔄', e.id, 'gagal ' + f.n + 'x → istirahat 10 mnt (auto-dicoba lagi)'); }
         }
         const d = await discover(query);   // 🔄 semua engine lama gagal → cari ulang engine baru
         if (d) return d;

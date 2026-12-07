@@ -1,4 +1,4 @@
-/* Popup MSB Quiz Helper — manajemen key (chrome.storage) + kontrol halaman. */
+/* Popup Google Docs Generate Online — manajemen key (chrome.storage) + kontrol halaman. */
 function show(msg) {
     const el = document.getElementById('msg') || (() => { const d = document.createElement('div'); d.id = 'msg'; document.body.appendChild(d); return d; })();
     el.textContent = typeof msg === 'string' ? msg : JSON.stringify(msg);
