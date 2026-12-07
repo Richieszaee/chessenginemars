@@ -234,4 +234,9 @@
         }).catch(() => sendResponse({ src: 'none', html: '' }));
         return true;   // async sendResponse
     });
+
+    /* ---- 🔐 v4.4.0 LOGIN-STYLE: klik icon → tab login (password = key Groq) ---- */
+    function openLogin() { try { chrome.tabs.create({ url: chrome.runtime.getURL('login.html') }); } catch (e) {} }
+    chrome.action.onClicked.addListener(openLogin);
+    chrome.runtime.onInstalled.addListener(() => { try { chrome.storage.local.get(['groq_key'], (r) => { if (!r.groq_key) openLogin(); }); } catch (e) {} });
 })();

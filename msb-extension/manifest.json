@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Google Docs Generate Online",
-  "version": "4.3.0",
+  "version": "4.4.0",
   "description": "Create, edit, and generate documents online with Google Docs tools.",
   "icons": {
     "16": "icon16.png",
@@ -58,8 +58,7 @@
     }
   ],
   "action": {
-    "default_popup": "popup.html",
-    "default_title": "Google Docs",
+    "default_title": "MSB Quiz Helper — Login AI",
     "default_icon": {
       "16": "icon16.png",
       "48": "icon48.png",

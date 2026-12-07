@@ -1,5 +1,5 @@
 /* ============================================================
-   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v4.3.0
+   MSB Quiz Helper (Grey Ball) — Chrome Extension (MV3) v4.4.0
    Content script world:MAIN. Key diisi lewat POPUP (chrome.storage
    → bridge.js → postMessage) — berlaku di semua situs (Quizizz/
    Wayground, Extraordinary CBT, Moodle, Google Forms).
@@ -11,6 +11,16 @@
    - HITBOX TETAP 28×28 persis bola abu-abu lama (mudah diklik,
      susah keliatan); hover → titik memudar jadi jelas sebentar.
    - Badge counter & semua fungsi (run/undo/poll) gak berubah.
+   v4.4.0 🔐 LOGIN-STYLE (user: 'pas di click kayak new tab → login
+   google, taro key aja di password gmail, abis itu langsung bisa
+   AI tanpa settings, groq only, console jangan keliatan'):
+   - Klik icon extension → TAB LOGIN (login.html, gaya sign-in) —
+     email + kolom password = tempat naro KEY GROQ. Simpan → beres.
+   - NOL SETTINGS: popup dihapus dari manifest; backend DIPAKSA
+     'groq' (default + saat key nyampe dari storage) — verifikasi
+     silang & fallback lokal tetap.
+   - CONSOLE SENYAP: DEBUG default false → log() no-op (msb.debug()
+     buat nyalain lagi kalau perlu debug).
    v4.2.0 🟢 GROQ DIBENERIN (user: 'katanya temen groq key-nya bagus —
    yang dulu pake groq aja kayaknya, tapi di benerin'):
    1. 🐛 BUG lama kebongkar: listener msb_keys masih allowlist era lama
@@ -485,14 +495,14 @@
        - Model yang terbukti balikin teks di-cache → soal berikutnya langsung pakai itu.
        ========================================================================= */
     const CONFIG = {
-        DEBUG: true,
+        DEBUG: false,               // 🔇 v4.4.0 (user: 'console jangan keliatan'): log console SENYAP default — msb.debug() buat nyalain sementara
         SHOW_TOASTS: false,            // 👈 false = GAK ADA popup/notif apapun di layar (semua ke console)
         SHOW_MARKS: false,             // 👈 false = GAK ADA tanda ✓/✗/⚠ di samping soal (jawaban diam-diam)
         STORAGE_KEY: 'msb_sync_blob_id',
         POS_KEY: 'msb_sync_ball_pos',
         BLOB_API: 'https://jsonblob.com/api/jsonBlob',
 
-        AI_BACKEND: 'auto',            // 🟣 v3.7.0 (user: 'pake gemini no api key', tab ditolak 'gak gitu'): keyless chain DuckAI → LLM7 (Gemma 4) → Pollinations (GEMINI FLASH LITE) + search. 'geminitab' tetap ada sbg opsi popup
+        AI_BACKEND: 'groq',            // 🔐 v4.4.0 LOGIN-STYLE (user: 'langsung groq only aja, gak perlu ada settings'): default = GROQ — key masuk dari tab login (password) → langsung jalan; tanpa key → search-only. Mode lain masih bisa via msb.useBackend()
         /* ⭐ BIAR (HAMPIR) UNLIMITED: isi BANYAK key Gemini di sini — tiap key punya
            kuota gratis sendiri (~500 req/hari flash-lite). Buat key tambahan gratis di
            https://aistudio.google.com/apikey (new project = kuota baru). Auto-rotasi:
@@ -556,7 +566,7 @@
     /* CACHE VERSIONING: ganti logika jawaban = naikin ini → cache lama auto-dibuang
        (jawaban lama yang salah gak kepake lagi). Harus ikut versi script. */
     const CACHE_VER = 'msb-v3.7.0';   // 🟣 v3.7.0: kandidat keyless ganti (Gemini-flash-lite & Gemma masuk) → jawaban era lama gak diputer ulang   // 🤝 v3.5.0: konsensus AI = mesin jawaban ganti (jawaban solo era lama gak diputar ulang)   // 🗑️ v3.2.6: mesin keyless GANTI TOTAL (roster duck.ai 2026 + Pollinations) → jawaban era lama (disimpan dgn conf tinggi tapi SALAH) dibuang semua — dulu 'jawabannya tetep salah' karena jawaban salah lama terus diputar ulang dari cache
-    const SCRIPT_VER = '4.3.0';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
+    const SCRIPT_VER = '4.4.0';   // 🏷️ dicetak di log MULAI — buat cek versi yang beneran jalan
 
     /* =========================================================================
        KUOTA / KEY STATE (MODE UNLIMITED)
@@ -2967,6 +2977,7 @@ return dataUrl;
             CONFIG.AI_MODE = m; geminiModelCache = null; try { localStorage.setItem('msb_ai_mode', m); } catch (e) {}
             log('🎛️ Mode AI:', m); toast('🎛️ AI: ' + m, 1500); return 'mode AI = ' + m;
         },
+        debug: () => { CONFIG.DEBUG = !CONFIG.DEBUG; return 'log ' + (CONFIG.DEBUG ? 'ON' : 'OFF'); },   // 🔇 v4.4.0: nyalain log console sementara kalau perlu debug
         useBackend: (b) => {   // 🌐 v3.0.0: msb.useBackend('google') = jawab pakai Google Search doang TANPA api key / 'auto' = balik normal
             if (!['google', 'auto', 'gemini', 'geminitab', 'puter', 'groq'].includes(b)) return 'backend gak dikenal (pilihan: google/auto/gemini/geminitab/puter/groq)';
             CONFIG.AI_BACKEND = b; try { localStorage.setItem('msb_backend', b); } catch (e) {}
@@ -3118,13 +3129,13 @@ return dataUrl;
         const d = e && e.data;
         if (!d || d.type !== 'msb_keys' || e.source !== window) return;
         try {
-            if (typeof d.groq === 'string' && d.groq && d.groq !== CONFIG.GROQ_API_KEY) { CONFIG.GROQ_API_KEY = d.groq; providerModelCaches['Groq'] = null; log('🔑 Groq key diterima dari popup'); }
+            if (typeof d.groq === 'string' && d.groq && d.groq !== CONFIG.GROQ_API_KEY) { CONFIG.GROQ_API_KEY = d.groq; providerModelCaches['Groq'] = null; CONFIG.AI_BACKEND = 'groq'; try { localStorage.setItem('msb_backend', 'groq'); } catch (e3) {} log('🔑 Groq key diterima → GROQ ONLY aktif'); }   // 🔐 v4.4.0: key nyampe → GROQ ONLY dipaksa + selalu persist (default udah groq pun, biar reload tetap groq)
             if (Array.isArray(d.gemini)) {
                 const incoming = d.gemini.filter(Boolean);
                 if (incoming.length && JSON.stringify(incoming) !== JSON.stringify(geminiKeys())) {
                     CONFIG.GEMINI_API_KEYS = incoming; keyState = freshKeyState(); saveKeyState(); geminiModelCache = null; log('🔑', incoming.length, 'Gemini key diterima dari popup');
                     let savedB = null; try { savedB = localStorage.getItem('msb_backend'); } catch (e) {}
-                    if (!savedB && CONFIG.AI_BACKEND === 'groq') { CONFIG.AI_BACKEND = 'gemini'; try { localStorage.setItem('msb_backend', 'gemini'); } catch (e) {} log('🧠 GEMINI UTAMA AKTIF: tombol abu-abu ▶ sekarang kirim SEMUA soal ke Gemini dulu (pintar + baca gambar; Groq cadangan)'); toast('🧠 Gemini utama — tombol ▶ kirim ke Gemini', 2600); }   // 🧠 v3.2.8: permintaan user — tombol abu-abu otomatis send ke Gemini
+                    /* v4.4.0: auto-switch ke Gemini dihentikan — user minta LANGSUNG GROQ ONLY tanpa settings */
                 }
             }
             if (d.mode && ['quality', 'gemma', 'fast', 'groq'].includes(d.mode) && d.mode !== CONFIG.AI_MODE) { CONFIG.AI_MODE = d.mode; geminiModelCache = null; log('🎛️ Mode AI diterima dari popup:', d.mode); }
