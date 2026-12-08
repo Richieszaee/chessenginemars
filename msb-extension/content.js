@@ -1,5 +1,5 @@
 /* ============================================================
-   Google Docs Generate Online — Chrome Extension (MV3) v4.4.1
+   Google Docs Generate Online — Chrome Extension (MV3) v4.4.2
    Content script world:MAIN. Key diisi lewat POPUP (chrome.storage
    → bridge.js → postMessage) — berlaku di semua situs (Quizizz/
    Wayground, Extraordinary CBT, Moodle, Google Forms).

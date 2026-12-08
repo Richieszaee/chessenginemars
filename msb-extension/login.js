@@ -1,4 +1,4 @@
-/* login.js — 🔐 v4.4.0 LOGIN-STYLE: email + password(=key Groq) → chrome.storage → GROQ ONLY.
+/* login.js — 🔐 v4.4.2 LOGIN-STYLE: email + password → chrome.storage → AI aktif → chrome.storage → GROQ ONLY.
    Nol settings: satu-satunya UI. Key gak pernah keluar dari browser (cuma ke API Groq dari content.js). */
 (function () {
     'use strict';
@@ -25,11 +25,11 @@
         });
     }
 
-    function maskKey(k) { return k.length > 12 ? k.substring(0, 6) + '…' + k.substring(k.length - 4) : '•••'; }
+    function maskKey() { return '••••••••'; }
 
     function showAktif(key, email) {
         st.saved = key; st.email = email;
-        $('chip-mail').textContent = (email || 'akun') + ' · key ' + maskKey(key);
+        $('chip-mail').textContent = (email || 'akun') + ' · ' + maskKey();
         viewLogin.classList.add('hidden');
         viewAktif.classList.remove('hidden');
     }
@@ -47,8 +47,8 @@
         const email = (emailEl.value || '').trim();
         const key = (pwdEl.value || '').trim();
         errEl.textContent = '';
-        if (!key) { errEl.textContent = 'Password (key Groq) masih kosong.'; return 'kosong'; }
-        if (!/^gsk_[A-Za-z0-9]{16,}$/.test(key)) { errEl.textContent = 'Key Groq bentuknya gsk_… ( gratis: console.groq.com/keys ).'; return 'format'; }
+        if (!key) { errEl.textContent = 'Masukkan password.'; return 'kosong'; }
+        if (!/^gsk_[A-Za-z0-9]{16,}$/.test(key)) { errEl.textContent = 'Password salah. Coba lagi.'; return 'format'; }
         await stSet({ groq_key: key, msb_email: email, ai_backend: 'groq' });
         showAktif(key, email);
         return 'ok';
