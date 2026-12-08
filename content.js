@@ -37,6 +37,13 @@
   let archivePage = false;      // finished-game / archive page (stepping through a score)
   let panel = null, bar = null, toastEl = null, toastTimer = 0;
   const MIN_DEPTH = 11;         // label once the new position has some depth
+  // Bullet/blitz produce a new position every second or two. When that happens
+  // we ask the engine to return a usable evaluation almost immediately instead
+  // of holding the label until depth 11, which otherwise made it look like the
+  // extension was playing the moves itself.
+  const QUICK_DEPTH = 6;        // enough for a label, not enough to stall
+  const QUICK_MS = 900;         // a move inside this window counts as "fast"
+  let lastMoveAt = 0, quick = false;
 
   // ---------- settings ----------
   try {
@@ -79,8 +86,10 @@
   }
   function request(fen) {
     lastFen = fen; lines = []; linesFen = fen; state = 'thinking'; loadingText = '';
+    // in quick mode stop early so a label lands before the next move
+    const depth = quick ? Math.min(S.depth, QUICK_DEPTH) : S.depth;
     const p = getPort();
-    if (p) p.postMessage({ type: 'go', fen, multipv: S.moves, depth: S.depth, engine: 'lite' });
+    if (p) p.postMessage({ type: 'go', fen, multipv: S.moves, depth, engine: 'lite' });
     renderAll();
   }
   function stop() {
@@ -370,7 +379,8 @@
       if (!overNow) return;
       playedCp = sideToMove(lastFen) === 'w' ? -(R.MATE - 100) : (R.MATE - 100);
     }
-    if (cur && !overNow && cur.depth < MIN_DEPTH && state !== 'done') return;
+    const needDepth = quick ? QUICK_DEPTH : MIN_DEPTH;
+    if (cur && !overNow && cur.depth < needDepth && state !== 'done') return;
     const secondCp = pendingCheck.prevLines[1] ? R.evalOf(pendingCheck.prevLines[1]) : null;
     commit(buildRecord(playedCp, bestCp, secondCp, { fenAfter: lastFen }));
   }
@@ -1028,6 +1038,9 @@
     }
 
     // a normal move (or a rewind) — the previous search becomes the reference
+    const now = Date.now();
+    quick = !!(lastMoveAt && now - lastMoveAt < QUICK_MS);
+    lastMoveAt = now;
     const prevFen = lastFen, prevLines = lines.slice();
     noteTransition(prevFen, prevLines, fen);
     visit(fen, prevFen);

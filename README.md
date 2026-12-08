@@ -135,6 +135,14 @@ python3 -m http.server 8080
 The preview stubs `chrome.*` and the engine, but runs the real `content.js`, `review.js` and
 `content.css`, so you can see every label without touching chess.com.
 
+## What's new in 2.5.3
+
+* **Move labels keep up in bullet and blitz.** A label used to wait for depth 11 on the new
+  position; at one second per move that search never finished, so you could play on with no label,
+  which made it look like the moves were being played for you. When moves arrive less than a second
+  apart the engine now returns at a shallower depth, so each move still gets its grade. Slower games
+  are unaffected.
+
 ## What's new in 2.5.2
 
 * **Eval bar is back beside the board.** It was measuring the whole board element, which on some
