@@ -1,0 +1,302 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ProctorLab — Sistem Proctoring Buatan Sendiri (Demo Belajar)</title>
+<style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: Roboto, 'Segoe UI', Arial, sans-serif; background: #f0f4f9; color: #1f1f1f; min-height: 100vh; }
+    header { background: #fff; border-bottom: 1px solid #dadce0; padding: 14px 28px; display: flex; align-items: center; gap: 12px; }
+    .logo { width: 34px; height: 34px; border-radius: 10px; background: #188038; color: #fff; display: flex; align-items: center; justify-content: center; font-weight: 800; }
+    header h1 { font-size: 18px; font-weight: 500; }
+    header .tag { font-size: 12px; color: #5f6368; background: #f1f3f4; border-radius: 12px; padding: 4px 10px; }
+    main { max-width: 1120px; margin: 24px auto; padding: 0 20px; display: grid; grid-template-columns: 1fr 380px; gap: 20px; }
+    @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+    .card { background: #fff; border: 1px solid #dadce0; border-radius: 14px; padding: 22px; }
+    .card h2 { font-size: 16px; font-weight: 600; margin-bottom: 14px; color: #202124; display: flex; justify-content: space-between; align-items: center; }
+    .pill { font-size: 12px; font-weight: 700; border-radius: 12px; padding: 3px 10px; }
+    .pill.ok { background: #e6f4ea; color: #137333; }
+    .pill.warn { background: #fef7e0; color: #b06000; }
+    .pill.bad { background: #fce8e6; color: #c5221f; }
+    .q { margin-bottom: 18px; }
+    .q p { font-size: 14px; margin-bottom: 8px; line-height: 1.5; }
+    .q label { display: block; font-size: 14px; padding: 8px 12px; border: 1px solid #dadce0; border-radius: 10px; margin-bottom: 6px; cursor: pointer; }
+    .q label:hover { background: #f8f9fa; }
+    .q input { margin-right: 8px; }
+    .row { display: flex; gap: 10px; align-items: center; margin-top: 6px; flex-wrap: wrap; }
+    button { font-family: inherit; font-size: 14px; font-weight: 500; border-radius: 22px; padding: 10px 22px; cursor: pointer; border: none; }
+    .btn-p { background: #188038; color: #fff; }
+    .btn-p:hover { background: #14672d; }
+    .btn-g { background: none; border: 1px solid #dadce0; color: #188038; }
+    .btn-g:hover { background: #f6fafe; }
+    .btn-r { background: none; border: 1px solid #dadce0; color: #c5221f; }
+    #timer { font-variant-numeric: tabular-nums; font-size: 15px; font-weight: 700; color: #188038; }
+    /* panel pengawas */
+    .vig { display: flex; align-items: center; justify-content: space-between; font-size: 13px; padding: 8px 0; border-bottom: 1px solid #f1f3f4; }
+    .switch { position: relative; width: 34px; height: 18px; flex: none; }
+    .switch input { opacity: 0; width: 0; height: 0; }
+    .slider { position: absolute; inset: 0; background: #dadce0; border-radius: 10px; transition: .2s; cursor: pointer; }
+    .slider:before { content: ''; position: absolute; width: 14px; height: 14px; left: 2px; top: 2px; background: #fff; border-radius: 50%; transition: .2s; }
+    .switch input:checked + .slider { background: #188038; }
+    .switch input:checked + .slider:before { transform: translateX(16px); }
+    #vlog { list-style: none; max-height: 200px; overflow-y: auto; font-size: 12px; color: #5f6368; }
+    #vlog li { padding: 6px 8px; border-left: 3px solid #dadce0; margin-bottom: 6px; background: #f8f9fa; border-radius: 0 8px 8px 0; }
+    #vlog li.w { border-color: #f9ab00; }
+    #vlog li.p { border-color: #d93025; }
+    .stat { display: flex; gap: 10px; margin: 12px 0; }
+    .stat div { flex: 1; text-align: center; background: #f8f9fa; border-radius: 10px; padding: 10px 4px; }
+    .stat b { display: block; font-size: 20px; }
+    .stat span { font-size: 11px; color: #5f6368; }
+    /* overlay warning/penalti */
+    #ovl { position: fixed; inset: 0; background: rgba(20,24,28,.55); display: none; align-items: center; justify-content: center; z-index: 9999; }
+    #ovl.show { display: flex; }
+    #ovl-card { background: #fff; border-radius: 16px; padding: 34px 40px; text-align: center; max-width: 400px; width: 92%; box-shadow: 0 8px 40px rgba(0,0,0,.35); }
+    #ovl-badge { display: inline-block; border-radius: 999px; padding: 6px 18px; font-size: 13px; font-weight: 700; margin-bottom: 14px; }
+    #ovl-badge.warn { background: #fef7e0; color: #b06000; }
+    #ovl-badge.bad { background: #fce8e6; color: #c5221f; }
+    #ovl-title { font-size: 20px; font-weight: 700; margin-bottom: 6px; }
+    #ovl-sub { font-size: 13px; color: #5f6368; line-height: 1.6; }
+    #ovl-num { font-size: 56px; font-weight: 800; margin: 12px 0 2px; color: #d93025; font-variant-numeric: tabular-nums; }
+    /* hasil */
+    #result { display: none; }
+    #result .score { font-size: 40px; font-weight: 800; color: #188038; margin: 8px 0; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 10px; }
+    td, th { text-align: left; padding: 7px 8px; border-bottom: 1px solid #f1f3f4; }
+    /* cara kerja */
+    .how { grid-column: 1 / -1; }
+    .how h3 { font-size: 14px; margin: 14px 0 4px; color: #137333; }
+    .how p, .how li { font-size: 13px; color: #444746; line-height: 1.7; }
+    .how ul { padding-left: 20px; }
+    code { background: #f1f3f4; border-radius: 4px; padding: 1px 6px; font-size: 12px; }
+    footer { text-align: center; font-size: 12px; color: #5f6368; padding: 18px; }
+</style>
+</head>
+<body>
+<header>
+    <div class="logo">PL</div>
+    <h1>ProctorLab</h1>
+    <span class="tag">Demo belajar — sistem proctoring versi kita sendiri</span>
+</header>
+
+<main>
+    <!-- ================= QUIZ ================= -->
+    <div class="card">
+        <h2>Quiz Latihan <span id="timer">10:00</span></h2>
+        <div id="quiz">
+            <div class="q" data-key="b"><p>1. Ibu kota Provinsi Jawa Barat adalah …</p>
+                <label><input type="radio" name="q1" value="a">Semarang</label>
+                <label><input type="radio" name="q1" value="b">Bandung</label>
+                <label><input type="radio" name="q1" value="c">Surabaya</label>
+            </div>
+            <div class="q" data-key="c"><p>2. Hasil dari 15 × 4 − 10 adalah …</p>
+                <label><input type="radio" name="q2" value="a">40</label>
+                <label><input type="radio" name="q2" value="b">60</label>
+                <label><input type="radio" name="q2" value="c">50</label>
+            </div>
+            <div class="q" data-key="a"><p>3. "Book" dalam bahasa Indonesia artinya …</p>
+                <label><input type="radio" name="q3" value="a">Buku</label>
+                <label><input type="radio" name="q3" value="b">Meja</label>
+                <label><input type="radio" name="q3" value="c">Kucing</label>
+            </div>
+            <div class="q" data-key="b"><p>4. Planet terdekat dari Matahari adalah …</p>
+                <label><input type="radio" name="q4" value="a">Venus</label>
+                <label><input type="radio" name="q4" value="b">Merkurius</label>
+                <label><input type="radio" name="q4" value="c">Mars</label>
+            </div>
+            <div class="q" data-key="c"><p>5. Lambang kimia untuk air adalah …</p>
+                <label><input type="radio" name="q5" value="a">CO₂</label>
+                <label><input type="radio" name="q5" value="b">O₂</label>
+                <label><input type="radio" name="q5" value="c">H₂O</label>
+            </div>
+            <div class="row">
+                <button class="btn-p" id="btn-start">Mulai Ujian (fullscreen)</button>
+                <button class="btn-g" id="btn-submit" style="display:none">Kumpulkan</button>
+                <button class="btn-r" id="btn-reset">Reset data pengawas</button>
+            </div>
+        </div>
+        <div id="result">
+            <h2 style="margin-bottom:4px">Hasil</h2>
+            <div class="score" id="score">0/5</div>
+            <p id="integrity" style="font-size:13px;color:#5f6368"></p>
+            <table id="tbl"></table>
+            <div class="row"><button class="btn-g" id="btn-again">Ulangi demo</button></div>
+        </div>
+    </div>
+
+    <!-- ================= PANEL PENGAWAS ================= -->
+    <div class="card">
+        <h2>👁 Pengawas <span class="pill ok" id="watch-status">SIAGA</span></h2>
+        <div class="stat">
+            <div><b id="st-viol">0</b><span>pelanggaran</span></div>
+            <div><b id="st-warn">0</b><span>warning</span></div>
+            <div><b id="st-pen">0</b><span>penalti</span></div>
+        </div>
+        <div class="vig"><span>Pindah tab/window</span><label class="switch"><input type="checkbox" id="tg-tab" checked><span class="slider"></span></label></div>
+        <div class="vig"><span>Fullscreen wajib</span><label class="switch"><input type="checkbox" id="tg-fs" checked><span class="slider"></span></label></div>
+        <div class="vig"><span>Blokir copy/paste &amp; klik kanan</span><label class="switch"><input type="checkbox" id="tg-clip" checked><span class="slider"></span></label></div>
+        <div class="vig" style="border-bottom:none"><span>Blokir shortcut devtools</span><label class="switch"><input type="checkbox" id="tg-dev" checked><span class="slider"></span></label></div>
+        <p style="font-size:12px;color:#5f6368;margin:10px 0 6px">Log kejadian (live):</p>
+        <ul id="vlog"></ul>
+    </div>
+
+    <!-- ================= CARA KERJA ================= -->
+    <div class="card how">
+        <h2>🔧 Cara kerja &amp; tekniknya (buat belajar)</h2>
+        <p>Engine-nya ada di <code>proctor.js</code> (kelas <code>ProctorLab.Proctor</code>) — bebas UI, semua kejadian lewat callback. Halaman ini cuma contoh pemasangannya.</p>
+        <h3>1. Deteksi pindah tab — <code>visibilitychange</code></h3>
+        <p>Browser kirim event ini tiap tabsembunyi/muncul. Pas <code>document.hidden</code> true kita catat waktu; pas muncul lagi, durasinya dihitung: terlalu singkat (&lt;600ms) dianggap tak sengaja, terlalu lama (&gt;60s) dianggap device sleep — dua-duanya dimaafkan biar gak false-positive.</p>
+        <h3>2. Jantung (heartbeat) — anti-sleep</h3>
+        <p><code>setInterval</code> tiap 1 detik. Kalau gap antar-tick &gt; 5 detik, berarti JavaScript beku = device tidur/hibernate → pelanggaran berikutnya dimaafkan sekali. Trik yang sama dipakai sistem proctoring beneran.</p>
+        <h3>3. Fullscreen wajib — <code>fullscreenchange</code></h3>
+        <p>Ujian dijalankan di fullscreen (<code>requestFullscreen()</code>). Keluar fullscreen = pelanggaran.</p>
+        <h3>4. Blokir copy/paste, klik kanan, devtools</h3>
+        <p>Event <code>copy/cut/paste</code> &amp; <code>contextmenu</code> di-<code>preventDefault()</code>; shortcut <code>F12</code>, <code>Ctrl+Shift+I/J/C</code>, <code>Ctrl+U</code> diblokir lewat <code>keydown</code>. (Catatan jujur: ini penghalang, bukan tembok — devtools tetap bisa dibuka lewat menu browser. Proctoring server-side yang beneran pakai kombinasi ini + analitik.)</p>
+        <h3>5. Warning → penalti eskalasi</h3>
+        <p>3 pelanggaran pertama = warning. Setelah itu penalti makin lama: 60 → 90 → 120 → 300 detik. State disimpan di <code>localStorage</code> (refresh gak nge-reset hukuman) — persis pola sistem pengawas yang dipakai LMS sekolah, tapi ini versi kita yang kita pahami dari dalam.</p>
+        <h3>6. Grace period + debounce</h3>
+        <p>4 detik pertama diabaikan (masa load), dan pelanggaran beruntun &lt; 3 detik dihitung satu — dua teknik wajib biar pengguna gak dihukum karena hal bodoh.</p>
+    </div>
+</main>
+
+<footer>ProctorLab v1.0.0 — dibuat untuk belajar. Pasang di sistem orang lain hanya dengan izin.</footer>
+
+<!-- overlay warning / penalti -->
+<div id="ovl">
+    <div id="ovl-card">
+        <div id="ovl-badge" class="warn">⚠ PERINGATAN</div>
+        <div id="ovl-title"></div>
+        <div id="ovl-sub"></div>
+        <div id="ovl-num" style="display:none"></div>
+    </div>
+</div>
+
+<script src="proctor.js"></script>
+<script>
+(function () {
+    'use strict';
+    const $ = (id) => document.getElementById(id);
+    let proctor = null, started = false, finished = false, remain = 600, ticker = null, ovlTimer = null;
+
+    /* ---------- overlay ---------- */
+    function ovl(badgeCls, badgeTxt, title, sub, count) {
+        $('ovl-badge').className = badgeCls; $('ovl-badge').textContent = badgeTxt;
+        $('ovl-title').textContent = title; $('ovl-sub').textContent = sub;
+        const n = $('ovl-num');
+        if (count != null) { n.style.display = 'block'; n.textContent = count; } else n.style.display = 'none';
+        $('ovl').classList.add('show');
+        if (ovlTimer) clearTimeout(ovlTimer);
+    }
+    function ovlAutoClose(ms) { ovlTimer = setTimeout(() => $('ovl').classList.remove('show'), ms); }
+
+    /* ---------- panel pengawas ---------- */
+    function logRow(txt, cls) {
+        const li = document.createElement('li');
+        if (cls) li.className = cls;
+        const t = new Date().toLocaleTimeString('id-ID');
+        li.textContent = t + ' — ' + txt;
+        $('vlog').prepend(li);
+    }
+    function refreshStat() {
+        const s = proctor.state;
+        $('st-viol').textContent = s.violationCount;
+        $('st-warn').textContent = s.warningCount;
+        $('st-pen').textContent = s.penaltyCount;
+        const pill = $('watch-status');
+        if (proctor.isUnderPenalty()) { pill.className = 'pill bad'; pill.textContent = 'PENALTI ' + proctor.penaltyRemaining() + 's'; }
+        else if (started) { pill.className = 'pill warn'; pill.textContent = 'MENGAWASI'; }
+        else { pill.className = 'pill ok'; pill.textContent = 'SIAGA'; }
+    }
+
+    /* ---------- engine + UI wiring ---------- */
+    function buildEngine() {
+        proctor = new window.ProctorLab({
+            examKey: 'proctorlab-demo',
+            onWarning: (level, total, reason) => {
+                logRow('⚠ Warning ' + level + '/' + total + ' — ' + reason, 'w');
+                ovl('warn', '⚠ PERINGATAN', 'Peringatan ke-' + level + ' dari ' + total, reason + '. Masih ada ' + (total - level) + ' peringatan sebelum penalti.');
+                ovlAutoClose(4000);
+            },
+            onPenalty: (level, sec, reason) => {
+                logRow('⏱ Penalti ke-' + level + ' — ' + sec + ' detik (' + reason + ')', 'p');
+                ovl('bad', '⏱ PENALTI', 'Penalti ke-' + level + ' diberlakukan', reason + '. Tunggu hingga waktu habis.', sec);
+            },
+            onPenaltyTick: (sec) => {
+                $('ovl-num').textContent = sec;
+                refreshStat();
+                if (sec <= 0) $('ovl').classList.remove('show');
+            },
+            onViolation: () => refreshStat()
+        });
+        [['tg-tab', 'tab'], ['tg-fs', 'fullscreen'], ['tg-clip', 'clipboard'], ['tg-dev', 'devtools']].forEach(([id, k]) => {
+            $(id).addEventListener('change', (e) => { proctor.enabled[k] = e.target.checked; });
+        });
+        refreshStat();
+    }
+
+    /* ---------- quiz ---------- */
+    function fmtT(s) { return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); }
+    function startTimer() {
+        remain = 600;
+        $('timer').textContent = fmtT(remain);
+        ticker = setInterval(() => {
+            remain--;
+            $('timer').textContent = fmtT(Math.max(0, remain));
+            if (remain <= 0) submit();
+        }, 1000);
+    }
+    function start() {
+        if (started) return;
+        started = true; finished = false;
+        $('btn-start').style.display = 'none';
+        $('btn-submit').style.display = 'inline-block';
+        document.querySelectorAll('#quiz input').forEach((i) => { i.disabled = false; i.checked = false; });
+        $('vlog').innerHTML = '';
+        buildEngine();
+        proctor.setStarted(true);
+        try { document.documentElement.requestFullscreen && document.documentElement.requestFullscreen(); } catch (e) {}
+        startTimer();
+        logRow('Ujian dimulai — pengawas aktif');
+    }
+    function submit() {
+        if (!started || finished) return;
+        finished = true;
+        clearInterval(ticker);
+        try { document.exitFullscreen && document.fullscreenElement && document.exitFullscreen(); } catch (e) {}
+        let score = 0;
+        const tbl = $('tbl');
+        tbl.innerHTML = '<tr><th>Soal</th><th>Kunci</th><th>Jawaban lo</th></tr>';
+        document.querySelectorAll('#quiz .q').forEach((q, i) => {
+            const key = q.getAttribute('data-key');
+            const sel = q.querySelector('input:checked');
+            const val = sel ? sel.value : '—';
+            if (val === key) score++;
+            const tr = document.createElement('tr');
+            tr.innerHTML = '<td>' + (i + 1) + '</td><td>' + key.toUpperCase() + '</td><td' + (val !== key ? ' style="color:#c5221f"' : '') + '>' + String(val).toUpperCase() + '</td>';
+            tbl.appendChild(tr);
+        });
+        $('score').textContent = score + '/5';
+        const s = proctor.state;
+        const verdict = s.violationCount === 0 ? '✅ Integritas bersih — gak ada pelanggaran.' : '⚠ ' + s.violationCount + ' pelanggaran tercatat (' + s.warningCount + ' warning, ' + s.penaltyCount + ' penalti).';
+        $('integrity').textContent = verdict;
+        $('quiz').style.display = 'none';
+        $('result').style.display = 'block';
+        proctor.setStarted(false);
+        proctor.destroy();
+        $('watch-status').className = 'pill ok'; $('watch-status').textContent = 'SELESAI';
+        $('ovl').classList.remove('show');
+    }
+    function resetAll() {
+        try { localStorage.removeItem('proctorlab-demo'); } catch (e) {}
+        location.reload();
+    }
+
+    $('btn-start').addEventListener('click', start);
+    $('btn-submit').addEventListener('click', submit);
+    $('btn-reset').addEventListener('click', resetAll);
+    $('btn-again').addEventListener('click', () => location.reload());
+    document.querySelectorAll('#quiz input').forEach((i) => { i.disabled = true; });
+})();
+</script>
+</body>
+</html>
