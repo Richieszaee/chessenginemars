@@ -46,35 +46,39 @@ PDFX.extractLinks = function (html, base, opts) {
 };
 
 /* ---- tunggu tab selesai load + jeda render ---- */
-function waitLoad(tabId, timeout) {
-    const lim = timeout || 20000;
+function waitLoad(tabId, settleMs, timeout) {
+    const lim = timeout || 25000;
     return new Promise((res) => {
         let fin = false;
-        const done = () => { if (fin) return; fin = true; res(); };
-        const fn = (id, info) => { if (id === tabId && info.status === 'complete') setTimeout(done, 700); };
+        const done = () => { if (fin) return; fin = true; try { chrome.tabs.onUpdated.removeListener(fn); } catch (e) {} res(); };
+        const fn = (id, info) => { if (id === tabId && info.status === 'complete') setTimeout(done, settleMs || 1500); };
         try { chrome.tabs.onUpdated.addListener(fn); } catch (e) { return done(); }
-        setTimeout(done, lim);
+        setTimeout(done, lim + (settleMs || 1500));
     });
 }
 
 /* ---- cetak satu URL → PDF → unduh ---- */
 async function printUrl(url, opts, idx) {
     const tab = await chrome.tabs.create({ url: url, active: false });
-    await waitLoad(tab.id);
-    await sleep(400);
+    await waitLoad(tab.id, opts && opts.renderDelayMs);
+    await sleep(150);
     const target = { tabId: tab.id };
-    await chrome.debugger.attach(target, '1.3');
+    try { await chrome.debugger.attach(target, '1.3'); }
+    catch (e) { throw new Error(/another debugger|devtools/i.test(String(e && e.message || e)) ? 'debugger bentrok — tutup DevTools/Inspeksi dulu, coba lagi' : 'attach gagal: ' + (e && e.message || e)); }
     try {
         await chrome.debugger.sendCommand(target, 'Page.enable');
         const res = await chrome.debugger.sendCommand(target, 'Page.printToPDF', {
             printBackground: !!(opts && opts.printBackground)
         });
         if (!res || !res.data) throw new Error('printToPDF kosong');
+        const nm = PDFX.sanitizeName(url, idx);
         await chrome.downloads.download({
             url: 'data:application/pdf;base64,' + res.data,
-            filename: 'DocsExport/' + PDFX.sanitizeName(url, idx) + '.pdf',
+            filename: 'DocsExport/' + nm + '.pdf',
+            conflictAction: 'uniquify',
             saveAs: false
         });
+        log('📄 ' + Math.round(res.data.length * 3 / 4 / 1024) + ' KB → Downloads/DocsExport/' + nm + '.pdf');
     } finally {
         try { await chrome.debugger.detach(target); } catch (e) {}
         try { await chrome.tabs.remove(tab.id); } catch (e) {}

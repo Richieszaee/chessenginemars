@@ -10,7 +10,8 @@
 
     function opts() {
         const n = Math.max(1, Math.min(50, parseInt(($('maxn').value || '15'), 10) || 15));
-        return { maxPages: n, sameSite: $('samesite').checked, printBackground: $('bg').checked };
+        const d = Math.max(0, Math.min(10, parseFloat($('delayn').value) || 0));
+        return { maxPages: n, sameSite: $('samesite').checked, printBackground: $('bg').checked, renderDelayMs: d * 1000 };
     }
 
     /* salinan extractLinks (popup punya DOMParser; SW gak punya) */
@@ -86,4 +87,6 @@
             });
         }).catch(() => { $('err').textContent = 'Gagal ngambil halaman — coba "Cetak halaman ini" aja.'; });
     });
+
+    $('btn-folder').addEventListener('click', () => { try { chrome.downloads.showDefaultFolder(); } catch (e) {} });
 })();

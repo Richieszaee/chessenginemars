@@ -112,11 +112,12 @@ const t = async (name, fn) => { try { await fn(); passed++; } catch (e) { consol
 
     /* T7 — popup: wiring lengkap, samaran, NOL jejak AI */
     await t('T7 popup wiring + zero-trace', async () => {
-        for (const id of ['url', 'maxn', 'samesite', 'bg', 'btn-one', 'btn-all', 'err', 'prog', 'bar', 'vlog']) {
+        for (const id of ['url', 'maxn', 'samesite', 'bg', 'delayn', 'btn-one', 'btn-all', 'btn-folder', 'err', 'prog', 'bar', 'vlog']) {
             if (!HTML_POP.includes('id="' + id + '"')) throw new Error('id ' + id + ' gak ada');
         }
         if (!SRC_POP.includes('chrome.tabs.query') || !SRC_POP.includes('__pdfx_print') || !SRC_POP.includes('__pdfx_state')) throw new Error('wiring popup kurang');
         if (!SRC_POP.includes('extractLinks') || !SRC_POP.includes('fetch(url)')) throw new Error('crawl gak di-wire');
+        if (!SRC_POP.includes('showDefaultFolder') || !SRC_POP.includes('renderDelayMs')) throw new Error('v1.1.0 wiring kurang');
         const all = SRC_BG + SRC_POP + HTML_POP + MANIFEST;
         if (/groq|gsk_|api\.groq/i.test(all)) throw new Error('jejak AI nongol');
         if (!HTML_POP.includes('Google Docs PDF Export')) throw new Error('judul samaran hilang');
@@ -128,8 +129,18 @@ const t = async (name, fn) => { try { await fn(); passed++; } catch (e) { consol
         ['debugger', 'tabs', 'downloads'].forEach((p) => { if (!m.permissions.includes(p)) throw new Error('permission ' + p + ' gak ada'); });
         if (m.action.default_popup !== 'popup.html') throw new Error('popup gak ke-set');
         if (!m.host_permissions.includes('<all_urls>')) throw new Error('host_permissions kurang');
+        if (m.version !== '1.1.0') throw new Error('versi ' + m.version + ', harus 1.1.0');
     });
 
-    console.log(passed === 8 ? 'SEMUA 8 TEST PDF-EXPORT PASS ✅' : 'GAGAL: ' + passed + '/8 — ada test merah di atas ❌');
+    /* T9 — v1.1.0 hardening: settle render delay, uniquify, pesan debugger bentrok */
+    await t('T9 v1.1.0 hardening', async () => {
+        if (!SRC_BG.includes('settleMs || 1500')) throw new Error('settle delay gak ada');
+        if (!SRC_BG.includes("conflictAction: 'uniquify'")) throw new Error('uniquify gak ada');
+        if (!SRC_BG.includes('tutup DevTools/Inspeksi')) throw new Error('pesan debugger bentrok gak ada');
+        if (!SRC_BG.includes("opts.renderDelayMs")) throw new Error('renderDelayMs gak diteruskan ke waitLoad');
+        if (!SRC_BG.includes("'📄 '") && !SRC_BG.includes('KB → Downloads')) throw new Error('log ukuran PDF gak ada');
+    });
+
+    console.log(passed === 9 ? 'SEMUA 9 TEST PDF-EXPORT PASS ✅' : 'GAGAL: ' + passed + '/9 — ada test merah di atas ❌');
     process.exit(passed === 8 ? 0 : 1);
 })();

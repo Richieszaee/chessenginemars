@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Google Docs PDF Export",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Export documents and pages to PDF.",
   "icons": {
     "16": "icon16.png",
