@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <title>Google Docs PDF Export</title>
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body { width: 380px; font-family: Roboto, 'Segoe UI', Arial, sans-serif; background: #fff; color: #1f1f1f; padding: 18px 18px 14px; }
+        .head { display: flex; align-items: center; gap: 10px; margin-bottom: 16px; }
+        .head img { width: 26px; height: 26px; }
+        .head b { font-size: 15px; font-weight: 500; }
+        .field label { position: absolute; top: -7px; left: 10px; background: #fff; padding: 0 5px; font-size: 11px; color: #5f6368; }
+        .field { position: relative; margin-bottom: 14px; }
+        .field input { width: 100%; padding: 12px 12px; font-size: 13px; border: 1px solid #747775; border-radius: 6px; outline: none; color: #1f1f1f; }
+        .field input:focus { border-color: #0b57d0; box-shadow: inset 0 0 0 1px #0b57d0; }
+        .opts { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; font-size: 12.5px; color: #444746; flex-wrap: wrap; }
+        .opts label { display: flex; align-items: center; gap: 5px; }
+        .opts input[type=number] { width: 56px; padding: 5px 6px; border: 1px solid #dadce0; border-radius: 6px; font-size: 12.5px; }
+        .row { display: flex; gap: 8px; }
+        button { font-family: inherit; font-size: 13px; font-weight: 500; border-radius: 22px; padding: 10px 0; cursor: pointer; flex: 1; }
+        .btn-p { background: #0b57d0; border: none; color: #fff; }
+        .btn-p:hover { background: #0a4cb8; }
+        .btn-g { background: none; border: 1px solid #747775; color: #0b57d0; }
+        .btn-g:hover { background: #f0f4f9; }
+        .err { color: #b3261e; font-size: 12px; min-height: 15px; margin: 8px 0 2px; }
+        #prog { display: none; margin-top: 10px; }
+        #bar-wrap { background: #f1f3f4; border-radius: 8px; height: 10px; overflow: hidden; margin: 8px 0; }
+        #bar { height: 100%; background: #0b57d0; width: 0%; transition: width .3s; }
+        #stat { font-size: 12.5px; color: #444746; }
+        #vlog { list-style: none; margin-top: 8px; max-height: 170px; overflow-y: auto; font-size: 11.5px; color: #5f6368; }
+        #vlog li { padding: 3px 0; border-bottom: 1px solid #f5f5f5; word-break: break-all; }
+        .foot { margin-top: 12px; font-size: 10.5px; color: #80868b; text-align: center; }
+    </style>
+</head>
+<body>
+    <div class="head"><img src="icon48.png" alt=""><b>Google Docs PDF Export</b></div>
+    <div class="field">
+        <label for="url">URL halaman</label>
+        <input id="url" type="text" spellcheck="false" placeholder="https://…">
+    </div>
+    <div class="opts">
+        <label>Maks link <input id="maxn" type="number" min="1" max="50" value="15"></label>
+        <label><input id="samesite" type="checkbox" checked>Situs sama</label>
+        <label><input id="bg" type="checkbox" checked>Warna background</label>
+    </div>
+    <div class="row">
+        <button class="btn-p" id="btn-one">Cetak halaman ini</button>
+        <button class="btn-g" id="btn-all">Cetak + semua link</button>
+    </div>
+    <div class="err" id="err"></div>
+    <div id="prog">
+        <div id="stat">Menyiapkan…</div>
+        <div id="bar-wrap"><div id="bar"></div></div>
+        <ul id="vlog"></ul>
+    </div>
+    <div class="foot">PDF tersimpan di folder Downloads/DocsExport · info "debugging" di atas = normal</div>
+    <script src="popup.js"></script>
+</body>
+</html>
