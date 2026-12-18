@@ -1,8 +1,8 @@
 # Bossfrommars Analysis — Arrows & Move Labels
 
 A Chrome extension for **chess.com** that shows live Stockfish analysis *and* chess.com-style
-move labels while you play: **Brilliant**, **Great move**, **Best**, **Excellent**, **Book**,
-**Inaccuracy**, **Mistake**, **Blunder** and **Miss**.
+move labels while you play: **Brilliant**, **Great move**, **Tricky**, **Best**, **Excellent**,
+**Book**, **Inaccuracy**, **Mistake**, **Blunder** and **Miss**.
 
 ## Icons — chess.com's own badges
 
@@ -18,7 +18,8 @@ the badge in the destination square's corner.
 | Icon | Label | Disc colour |
 |---|---|---|
 | bright cyan `!!` | **Brilliant** | `#19beef` |
-| steel-blue `!` | **Great move** | `#50708a` |
+| steel-blue `!` | **Great move** | `#6990b5` |
+| purple `?!` | **Tricky move** | `#7a66f4` |
 | green ★ | **Best move** | `#80b54b` |
 | green 👍 | **Excellent** | `#81b64c` |
 | sage ✓ | **Good** | `#77915f` |
@@ -28,6 +29,11 @@ the badge in the destination square's corner.
 | red `??` | **Blunder** | `#fa412d` |
 | salmon ✗ | **Miss** | `#fe7668` |
 | green ➡ | **Forced** | `#95af8c` |
+
+`great` and `tricky` are drawn by `tools/gen-badges.js` (flat disc, bold glyph, chess.com's fills)
+so they sit at the same weight and size as the rest: the old Great badge was a dull slate gradient
+with a thin `!`, which is what made it look out of place. Run `tools/embed-icons.js` afterwards to
+re-embed every badge into `icons.js`.
 
 > Badge artwork © Chess.com, from their public icon set, used here for personal, non-commercial
 > analysis. Credit them if you republish this.
@@ -54,6 +60,10 @@ sensible when one side is already winning:
   sacrifice) while the evaluation still holds up.
 * **Great** – the best move, and it was the only move that works, or it punishes an
   undefended piece.
+* **Tricky** – a Good or Inaccuracy move that leaves the opponent in a hard spot: the piece you
+  moved now forks two or more real targets, or you threaten mate in one. Retreats and simple
+  recaptures never count, and neither does a position where the engine's own best move creates the
+  same threat — otherwise the trouble was already there and your move did not create it.
 * **Excellent / Good** – tiny or small win-probability drop.
 * **Book** – still in known opening theory.
 * **Inaccuracy / Mistake / Blunder** – increasing loss of winning chances.
@@ -66,7 +76,7 @@ Thresholds live in `review.js` (`classify()`), so they are easy to tune.
 
 ## Install (unpacked)
 
-1. Download `bossfrommars-analysis-2.4.1.zip` and unzip it (or use this repository folder).
+1. Download `bossfrommars-analysis-2.6.0.zip` and unzip it (or use this repository folder).
 2. Open `chrome://extensions`, enable **Developer mode**.
 3. **Load unpacked** → pick the unzipped folder (the one containing `manifest.json`).
 4. Open any chess.com analysis board, bot game, or finished game.
@@ -134,6 +144,22 @@ python3 -m http.server 8080
 
 The preview stubs `chrome.*` and the engine, but runs the real `content.js`, `review.js` and
 `content.css`, so you can see every label without touching chess.com.
+
+## What's new in 2.6.0
+
+* **Tricky move.** chess.com's newest label: a Good or Inaccuracy move that puts the opponent in a
+  hard spot — a fork on two real targets, or a mate-in-one threat — while the engine's own first
+  choice did *not* create the same problem. Retreats and simple recaptures are excluded. It gets its
+  own purple `?!` badge everywhere the others appear.
+* **Great badge redrawn.** chess.com paints Great as a flat steel blue disc with a chunky `!`; ours
+  was a dull slate gradient with a thin glyph, so it looked wrong next to Brilliant and Best. It is
+  now flat `#6990b5` at the same weight as the rest of the set.
+* **Arrows rebuilt.** Each arrow is a single filled outline now — rounded tail, one clean run into the
+  head, and the knight's move bends through a real quarter-circle fillet instead of two rectangles
+  overlapping at a corner. No seams, no notch where the head meets the shaft.
+* **Endgame boards are detected again.** The board lookup added in 2.5.2 wanted at least 8 pieces,
+  which ignored sparse endgames and made the panel go quiet; it now accepts any square board that
+  actually holds pieces.
 
 ## What's new in 2.5.3
 

@@ -22,7 +22,8 @@
   --bfm-accent-dim:#6f9c33;
   --bfm-cyan:#57d5e8;
   /* chess.com move-classification palette (their official fills) */
-  --q-brilliant:#19beef;--q-great:#50708a;--q-best:#80b54b;--q-excellent:#81b64c;
+  --q-brilliant:#19beef;--q-great:#6990b5;--q-tricky:#7a66f4;
+  --q-best:#80b54b;--q-excellent:#81b64c;
   --q-good:#77915f;--q-book:#d29e75;--q-inaccuracy:#f7c631;--q-mistake:#ffa459;
   --q-miss:#fe7668;--q-blunder:#fa412d;--q-forced:#95af8c;
   --bfm-radius:16px;
@@ -205,7 +206,8 @@
 
 /* quality colours on the card */
 .bfm-lastcard[data-q="brilliant"]{--q:var(--q-brilliant);background:rgba(25,190,239,.13);border-color:rgba(25,190,239,.4)}
-.bfm-lastcard[data-q="great"]{--q:var(--q-great);background:rgba(80,112,138,.16);border-color:rgba(80,112,138,.42)}
+.bfm-lastcard[data-q="great"]{--q:var(--q-great);background:rgba(105,144,181,.16);border-color:rgba(105,144,181,.42)}
+.bfm-lastcard[data-q="tricky"]{--q:var(--q-tricky);background:rgba(122,102,244,.14);border-color:rgba(122,102,244,.42)}
 .bfm-lastcard[data-q="best"]{--q:var(--q-best);background:rgba(128,181,75,.13);border-color:rgba(128,181,75,.36)}
 .bfm-lastcard[data-q="excellent"]{--q:var(--q-excellent);background:rgba(129,182,76,.11);border-color:rgba(129,182,76,.3)}
 .bfm-lastcard[data-q="good"]{--q:var(--q-good);background:rgba(119,145,95,.14);border-color:rgba(119,145,95,.32)}
@@ -280,7 +282,8 @@
 .bfm-rm .bfm-rmi{width:13px;height:13px;margin-left:3px;flex:none;border-radius:50%}
 .bfm-rm{--q:#39454f}
 .bfm-rm[data-q="brilliant"]{--q:var(--q-brilliant);background:rgba(25,190,239,.16);border-color:rgba(25,190,239,.42);color:#9fe3f8}
-.bfm-rm[data-q="great"]{--q:var(--q-great);background:rgba(80,112,138,.2);border-color:rgba(80,112,138,.45);color:#b9d3e6}
+.bfm-rm[data-q="great"]{--q:var(--q-great);background:rgba(105,144,181,.2);border-color:rgba(105,144,181,.45);color:#c3dbee}
+.bfm-rm[data-q="tricky"]{--q:var(--q-tricky);background:rgba(122,102,244,.18);border-color:rgba(122,102,244,.45);color:#c9bcff}
 .bfm-rm[data-q="best"]{--q:var(--q-best);background:rgba(128,181,75,.16);border-color:rgba(128,181,75,.38);color:#d6eeae}
 .bfm-rm[data-q="excellent"]{--q:var(--q-excellent);background:rgba(129,182,76,.13);border-color:rgba(129,182,76,.32);color:#cde8a4}
 .bfm-rm[data-q="good"]{--q:var(--q-good);background:rgba(119,145,95,.15);border-color:rgba(119,145,95,.34);color:#d3e0cd}
@@ -401,6 +404,7 @@
 }
 .bfm-toast[data-q="brilliant"]{--q:var(--q-brilliant)}
 .bfm-toast[data-q="great"]{--q:var(--q-great)}
+.bfm-toast[data-q="tricky"]{--q:var(--q-tricky)}
 .bfm-toast[data-q="best"]{--q:var(--q-best)}
 .bfm-toast[data-q="excellent"]{--q:var(--q-excellent)}
 .bfm-toast[data-q="good"]{--q:var(--q-good)}

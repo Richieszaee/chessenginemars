@@ -132,7 +132,6 @@
   }
   function looksLikeBoard(b, strictish) {
     if (!b.querySelector || !b.querySelector('.piece')) return false;
-    if (b.querySelectorAll('.piece').length < 8) return false;
     const r = b.getBoundingClientRect();
     if (r && r.width > 0 && r.height > 0) {
       const ratio = r.width / r.height;
@@ -349,11 +348,20 @@
     const bestUci = pc.prevLines[0].pv[0];
     const playedUci = pc.mv.from + pc.mv.to + (pc.mv.promotion || '');
     const facts = R.facts(pc.prevFen, pc.mv, bestUci, gap);
+    // did the engine's own choice create the same kind of threat? if so the
+    // position was simply like that and the move is not "tricky"
+    const bestThreat = (() => {
+      try {
+        const c = new Chess(pc.prevFen);
+        const b = c.move({ from: bestUci.slice(0, 2), to: bestUci.slice(2, 4), promotion: bestUci[4] });
+        return b ? R.threatOf(pc.prevFen, b) : null;
+      } catch (e) { return null; }
+    })();
     const seq = (pc.seqBefore || []).concat([pc.mv.san]);
     const book = !!(S.book && R.isBook(seq));
     const label = R.classify({
       fen: pc.prevFen, playedUci, bestUci, bestCp, secondCp, playedCp,
-      book, facts, forced: facts.onlyMove, mateAfter: !!(opts && opts.mated)
+      book, facts, bestThreat, forced: facts.onlyMove, mateAfter: !!(opts && opts.mated)
     });
     // chess.com's DOM exposes no move counter, so number moves from the ply we
     // have counted since the game started: 1. / 1… / 2. / 2… …
@@ -506,8 +514,10 @@
       const dim = hoverIdx >= 0 && hoverIdx !== i;
       const op = dim ? .1 : (i === 0 ? .9 : .38);
       h += arrowFor(L.pv[0], flip, i === 0 ? BEST : ALT, {
-        width: i === 0 ? .15 : .11,
-        headW: i === 0 ? .38 : .3,
+        width: i === 0 ? .165 : .118,
+        headW: i === 0 ? .46 : .33,
+        headL: i === 0 ? .42 : .36,
+        bendR: .36,
         opacity: op
       });
       if (!dim && n > 1 && hoverIdx < 0) {
@@ -806,7 +816,8 @@
     if (['inaccuracy', 'mistake', 'blunder', 'miss'].indexOf(lastRecord.label) >= 0) {
       d.textContent = '−' + lastRecord.drop.toFixed(0) + '%';
       d.className = 'bfm-qdelta bad';
-    } else if (lastRecord.label === 'brilliant' || lastRecord.label === 'great') {
+    } else if (lastRecord.label === 'brilliant' || lastRecord.label === 'great' ||
+      lastRecord.label === 'tricky') {
       d.textContent = '!'; d.className = 'bfm-qdelta good';
     } else { d.textContent = ''; d.className = 'bfm-qdelta'; }
   }

@@ -38,7 +38,8 @@
   // ---------- labels ----------
   const INFO = {
     brilliant: { key: 'brilliant', label: 'Brilliant', color: '#1bb8ad', glyph: '!!', blurb: 'A stunning sacrifice that works' },
-    great: { key: 'great', label: 'Great move', color: '#5a8ddd', glyph: '!', blurb: 'The only move that keeps the advantage' },
+    great: { key: 'great', label: 'Great move', color: '#6990b5', glyph: '!', blurb: 'The only move that keeps the advantage' },
+    tricky: { key: 'tricky', label: 'Tricky move', color: '#7a66f4', glyph: '?!', blurb: 'Hard to meet — a threat most players miss' },
     best: { key: 'best', label: 'Best move', color: '#81b64c', glyph: '★', blurb: 'The engine’s first choice' },
     excellent: { key: 'excellent', label: 'Excellent', color: '#95bb4a', glyph: '✓', blurb: 'Almost as good as the best move' },
     good: { key: 'good', label: 'Good', color: '#a5b83f', glyph: '✓', blurb: 'A solid move' },
@@ -89,6 +90,67 @@
     return out;
   }
 
+  // Same position with the side to move swapped, so we can ask "what could we
+  // take next move?" about a position where it is the opponent's turn.
+  // En passant and castling are dropped: they are irrelevant to a threat scan.
+  function swapSide(fen) {
+    const p = fen.split(' ');
+    p[1] = p[1] === 'w' ? 'b' : 'w';
+    p[2] = '-';                 // castling rights are not needed to scan threats
+    p[3] = '-';                 // and en passant would be wrong after the flip
+    return p.join(' ');
+  }
+  function targetsFrom(fen, from) {
+    const out = [];
+    try {
+      const c = new window.BFMChess(fen);
+      for (const m of c.moves({ verbose: true })) if (m.from === from) out.push(m);
+    } catch (e) {}
+    return out;
+  }
+  function hangsMate(fenUsToMove) {
+    try {
+      const c = new window.BFMChess(fenUsToMove);
+      for (const m of c.moves({ verbose: true })) {
+        c.move({ from: m.from, to: m.to, promotion: m.promotion });
+        const mate = c.in_checkmate();
+        c.undo();
+        if (mate) return true;
+      }
+    } catch (e) {}
+    return false;
+  }
+
+  /**
+   * The trouble a move creates for the opponent, independent of eval:
+   *   fork     the moved piece now hits two or more real targets
+   *   mate     we threaten mate in one (they must answer it)
+   */
+  function threatOf(fenBefore, move) {
+    const out = { fork: false, mate: false, check: false };
+    if (!fenBefore || !move || !move.to) return out;
+    const us = move.color;
+    let after;
+    try { after = new window.BFMChess(fenBefore); after.move({ from: move.from, to: move.to, promotion: move.promotion }); }
+    catch (e) { return out; }
+    try { out.check = after.in_check(); } catch (e) {}
+    const flipped = swapSide(after.fen());
+    // a threat only counts if it is really there: it is our move in the mirror
+    const hits = targetsFrom(flipped, move.to);
+    let bigTargets = 0;
+    for (const m of hits) {
+      let victim = null;
+      try { victim = after.get(m.to); } catch (e) {}
+      if (!victim) continue;
+      if (victim.type === 'k') { out.check = true; continue; }
+      if ((VAL[victim.type] || 0) >= 3) bigTargets++;
+    }
+    out.fork = bigTargets >= 2 || (bigTargets >= 1 && out.check);
+    try { out.mate = hangsMate(flipped); } catch (e) {}
+    return out;
+  }
+  function isThreat(t) { return !!(t && (t.fork || t.mate)); }
+
   /**
    * Facts about a played move that pure eval numbers cannot see.
    * fen      position before the move
@@ -96,7 +158,8 @@
    * bestUci  engine best move in that position (or null)
    */
   function facts(fen, move, bestUci, secondBestGap) {
-    const out = { sacrifice: false, onlyMove: false, onlyGood: false, punish: false, give: 0, take: 0, legal: 0 };
+    const out = { sacrifice: false, onlyMove: false, onlyGood: false, punish: false,
+      retreat: false, simpleRecapture: false, threat: null, give: 0, take: 0, legal: 0 };
     if (!fen || !move) return out;
     let before, opp;
     try {
@@ -143,6 +206,28 @@
       }
     } catch (e) {}
 
+    // retreat: the piece went backwards instead of forward (pawns never do)
+    try {
+      if (move.piece !== 'p' && move.from && move.to) {
+        const dir = us === 'w' ? 1 : -1;          // rank numbers rise for white
+        const dFrom = +move.from[1], dTo = +move.to[1];
+        out.retreat = (dTo - dFrom) * dir < 0;
+      }
+    } catch (e) {}
+
+    // simple recapture: an even trade straight back on the square just touched
+    try {
+      const isCap = move.flags.indexOf('c') >= 0 || move.flags.indexOf('e') >= 0;
+      if (isCap) {
+        const attackers = attackersOf(opp, move.to, them);
+        const myVal = VAL[move.piece] || 0;
+        if (attackers.length && myVal - out.take <= 1) out.simpleRecapture = true;
+      }
+    } catch (e) {}
+
+    // the trouble the opponent is left in
+    out.threat = threatOf(fen, move);
+
     // punish: we captured something the opponent left undefended
     try {
       if (out.take >= 1) {
@@ -185,10 +270,20 @@
       return 'best';
     }
 
-    if (drop <= 2) return 'excellent';
-    if (drop <= 5) return 'good';
-    if (drop <= 10) return 'inaccuracy';
-    if (drop <= 21) return 'mistake';
+    const base = drop <= 2 ? 'excellent'
+      : drop <= 5 ? 'good'
+        : drop <= 10 ? 'inaccuracy'
+          : drop <= 21 ? 'mistake' : 'blunder';
+
+    // Tricky (chess.com): an OK move — Good or Inaccuracy — that leaves the
+    // opponent in a hard spot: a fork or a mate threat. Retreats and simple
+    // recaptures do not count, and neither does a position where the engine's
+    // own best move creates the same kind of threat.
+    if (base === 'good' || base === 'inaccuracy') {
+      const theirs = isThreat(d.bestThreat);
+      if (isThreat(F.threat) && !theirs && !F.retreat && !F.simpleRecapture) return 'tricky';
+    }
+    if (base !== 'blunder') return base;
     // a genuinely winning position was thrown away in one move
     if (before >= 0.78 && after <= 0.62 && drop >= 18) return 'miss';
     return 'blunder';
@@ -202,6 +297,7 @@
 
   window.BFMReview = {
     MATE, mateScore, normalizeEval, evalOf, isMate, mateIn, winProb, clamp,
-    classify, facts, info, suffix, isBook, material, INFO
+    classify, facts, info, suffix, isBook, material, INFO,
+    threatOf, isThreat, swapSide
   };
 })();
