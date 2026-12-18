@@ -417,7 +417,15 @@
     return D.arrow(ax, ay, bx, by, color, Object.assign({ knight }, opts || {}));
   }
   function svgFor(b) {
-    let s = b.querySelector('svg.bfm-svg');
+    // Exactly one overlay may exist. chess.com re-renders the board and can
+    // clone our <svg> along with its own children; the clone is stale (it keeps
+    // the CSS inset:0 box instead of the measured squares), so leaving it in
+    // place drew every arrow and badge twice, a gutter apart.
+    let s = null;
+    for (const el of document.querySelectorAll('svg.bfm-svg')) {
+      if (!s && el.parentNode === b) { s = el; continue; }
+      el.remove();
+    }
     if (!s) {
       s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
       s.setAttribute('class', 'bfm-svg'); s.setAttribute('viewBox', '0 0 8 8');
@@ -481,9 +489,18 @@
     for (let i = 0; i < cl.length; i++) if (/^square-\d\d$/.test(cl[i])) return cl[i];
     return '';
   }
+  // chess.com's own Game Review paints its classification badge inside the
+  // board. Putting ours next to it looks like a double icon, so if the site has
+  // already graded this move we keep our tints and arrows and drop the badge.
+  function siteOwnBadge(b) {
+    if (!b) return false;
+    return !!(b.querySelector('[class*="classif"]') || b.querySelector('[class*="Classif"]') ||
+      b.querySelector('img[src*="classif"]') || b.querySelector('img[src*="Classif"]'));
+  }
   function badgeMarkup(rec, flip) {
     const info = R.info(rec.label);
     if (!info.label) return '';
+    if (siteOwnBadge(boardEl())) return '';
     const [bx, by] = xy(rec.to, flip);
     return I.boardBadge(rec.label, bx + .34, by - .34, .3);
   }

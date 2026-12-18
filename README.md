@@ -76,7 +76,7 @@ Thresholds live in `review.js` (`classify()`), so they are easy to tune.
 
 ## Install (unpacked)
 
-1. Download `bossfrommars-analysis-2.6.0.zip` and unzip it (or use this repository folder).
+1. Download `bossfrommars-analysis-2.6.1.zip` and unzip it (or use this repository folder).
 2. Open `chrome://extensions`, enable **Developer mode**.
 3. **Load unpacked** → pick the unzipped folder (the one containing `manifest.json`).
 4. Open any chess.com analysis board, bot game, or finished game.
@@ -144,6 +144,16 @@ python3 -m http.server 8080
 
 The preview stubs `chrome.*` and the engine, but runs the real `content.js`, `review.js` and
 `content.css`, so you can see every label without touching chess.com.
+
+## What's new in 2.6.1
+
+* **No more double badges.** chess.com re-renders the board and can clone our overlay `<svg>` with
+  its own children. The clone kept the default `inset:0` box while the live overlay is pinned to the
+  measured squares, so every badge (and arrow) was drawn twice, a coordinate gutter apart. Rendering
+  now keeps exactly one overlay and deletes any stale copies.
+* **Steps aside when chess.com draws its own.** On Game Review pages the site paints its own
+  classification badge in the same corner; our badge is now skipped there so the two never stack.
+  Tints and arrows are unaffected.
 
 ## What's new in 2.6.0
 
