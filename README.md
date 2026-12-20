@@ -43,6 +43,7 @@ re-embed every badge into `icons.js`.
 | Feature | Details |
 |---|---|
 | **Best-move arrows** | Top 1–4 engine moves drawn straight on the board, numbered, with a continuation preview. Hover a move in the panel to isolate its arrow. |
+| **Evaluation only** | Hide everything on the board and keep just the score and bar — one switch (Alt+E). |
 | **Live move labels** | Every move you (or your opponent) play is graded the moment the engine has the new position. A chess.com-style pop-up announces it, the last move is kept in a card, and a badge appears on the destination square. |
 | **Eval bar** | Smooth win-probability bar, left or right of the board, with mate and result aware labelling. |
 | **Opening book** | Moves inside known theory are tagged **Book** instead of being graded. |
@@ -76,7 +77,7 @@ Thresholds live in `review.js` (`classify()`), so they are easy to tune.
 
 ## Install (unpacked)
 
-1. Download `bossfrommars-analysis-2.6.1.zip` and unzip it (or use this repository folder).
+1. Download `bossfrommars-analysis-2.7.0.zip` and unzip it (or use this repository folder).
 2. Open `chrome://extensions`, enable **Developer mode**.
 3. **Load unpacked** → pick the unzipped folder (the one containing `manifest.json`).
 4. Open any chess.com analysis board, bot game, or finished game.
@@ -144,6 +145,16 @@ python3 -m http.server 8080
 
 The preview stubs `chrome.*` and the engine, but runs the real `content.js`, `review.js` and
 `content.css`, so you can see every label without touching chess.com.
+
+## What's new in 2.7.0
+
+* **Evaluation only mode** (settings → *Evaluation only*, or **Alt+E**). The score, the verdict line and
+  the eval bar stay; arrows, move numbers, square tints, board badges, the label pop-up, the last-move
+  card and the move list all go away. The panel shrinks to just the evaluation. Flip it back and
+  everything returns — it is a display mode, so the engine keeps running and labels are still recorded.
+* **Panel boot hardened.** The panel is now built from a task instead of inline in the storage callback.
+  A storage implementation that answers synchronously could previously build the panel *before* the
+  module's state existed, leaving a half-built panel with dead switches.
 
 ## What's new in 2.6.1
 

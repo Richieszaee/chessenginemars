@@ -7,7 +7,8 @@
 
   const DEFAULTS = {
     on: true, moves: 3, depth: 20, evalbar: 1, min: false, x: null, y: null, bgImage: '',
-    labels: true, popup: true, boardBadge: true, book: true, force: false
+    labels: true, popup: true, boardBadge: true, book: true, force: false,
+    evalOnly: false
   };
   const S = Object.assign({}, DEFAULTS);
 
@@ -46,13 +47,18 @@
   let lastMoveAt = 0, quick = false;
 
   // ---------- settings ----------
+  // Boot from a task, never inline: the panel reads module state that is
+  // declared further down this file, and a storage implementation that answers
+  // synchronously would otherwise hit a temporal-dead-zone error mid-build
+  // (a half-built panel with no working switches).
+  const boot = () => { buildPanel(); renderAll(); };
   try {
     chrome.storage.local.get('bfm', (r) => {
       const v = (r && r.bfm) || {};
       for (const k in S) if (k in v) S[k] = v[k];
-      buildPanel(); renderAll();
+      setTimeout(boot, 0);
     });
-  } catch (e) { buildPanel(); }
+  } catch (e) { setTimeout(boot, 0); }
   function save() { try { chrome.storage.local.set({ bfm: S }); } catch (e) {} }
   function applyPanelBackground() {
     if (!panel) return;
@@ -336,7 +342,7 @@
     moveLog.push(rec);
     if (moveLog.length > 24) moveLog.shift();
     pendingCheck = null;
-    if (S.popup && rec.label !== 'forced' && rec.label !== 'none') showToast(rec);
+    if (S.popup && !S.evalOnly && rec.label !== 'forced' && rec.label !== 'none') showToast(rec);
     renderAll();
   }
 
@@ -522,7 +528,9 @@
   function drawArrows() {
     const b = boardEl(); if (!b) return;
     const s = svgFor(b);
-    if (!S.on || allowedHere() !== 'ok' || linesFen !== lastFen) { s.innerHTML = ''; return; }
+    // Evaluation only: the score and the bar are the whole point, so nothing is
+    // drawn on the board — no arrows, no numbers, no tints, no badges.
+    if (!S.on || S.evalOnly || allowedHere() !== 'ok' || linesFen !== lastFen) { s.innerHTML = ''; return; }
     const flip = isFlipped(b);
     let h = tintMarkup(flip), nums = '', badges = '';
     const n = Math.min(S.moves, lines.filter(Boolean).length);
@@ -660,6 +668,7 @@
 
         <div class="bfm-set">
           <div class="bfm-setgroup">
+            <div class="bfm-setrow bfm-setrow-lead"><span>Evaluation only<small>Score and bar, nothing on the board (Alt+E)</small></span><button class="bfm-sw" data-k="evalOnly" role="switch" title="Evaluation only (Alt+E)"></button></div>
             <div class="bfm-setrow"><span>Move labels</span><button class="bfm-sw" data-k="labels" role="switch"></button></div>
             <div class="bfm-setrow"><span>Label pop-up</span><button class="bfm-sw" data-k="popup" role="switch"></button></div>
             <div class="bfm-setrow"><span>Badge on board</span><button class="bfm-sw" data-k="boardBadge" role="switch"></button></div>
@@ -771,6 +780,7 @@
     if (k === 'a') { toggle(); e.preventDefault(); }
     else if (k === 'm') { S.min = !S.min; save(); renderPanel(); e.preventDefault(); }
     else if (k === 's') { panel.classList.toggle('bfm-showset'); e.preventDefault(); }
+    else if (k === 'e') { S.evalOnly = !S.evalOnly; save(); syncSwitches(); renderAll(); e.preventDefault(); }
   }
   function syncSwitches() {
     if (!panel) return;
@@ -843,6 +853,7 @@
     const here = allowedHere(), b = boardEl();
     panel.classList.toggle('bfm-hidden', here === 'off');
     panel.classList.toggle('bfm-minimised', !!S.min);
+    panel.classList.toggle('bfm-evalonly', !!S.evalOnly);
     panel.querySelector('.bfm-min').innerHTML = S.min ? ICO.plus : ICO.min;
     panel.querySelector('.bfm-min').setAttribute('aria-label', S.min ? 'Expand panel' : 'Minimise panel');
     const live = panel.querySelector('.bfm-live');

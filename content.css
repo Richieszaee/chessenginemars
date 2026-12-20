@@ -306,6 +306,17 @@
 .bfm-showset .bfm-set{display:flex}
 .bfm-setgroup{display:flex;flex-direction:column;gap:4px;padding:8px;border-radius:10px;background:rgba(255,255,255,.028);border:1px solid var(--bfm-line-soft)}
 .bfm-setrow{display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:11px;color:#c2cfd6;padding:3px 2px}
+/* the lead row (Evaluation only) explains itself, so give it a hint line */
+.bfm-setrow-lead{padding:3px 2px 6px;margin-bottom:2px;border-bottom:1px solid var(--bfm-line-soft)}
+.bfm-setrow-lead>span{display:flex;flex-direction:column;gap:1px;font-weight:600;color:#e2ebef}
+.bfm-setrow-lead small{font-weight:400;font-size:10px;color:#8496a3;line-height:1.25}
+
+/* Evaluation only: the panel keeps the score and the bar, nothing else */
+.bfm-panel.bfm-evalonly .bfm-lastcard,
+.bfm-panel.bfm-evalonly .bfm-turn,
+.bfm-panel.bfm-evalonly .bfm-list,
+.bfm-panel.bfm-evalonly .bfm-recent{display:none}
+.bfm-panel.bfm-evalonly .bfm-evalrow{margin-bottom:2px}
 .bfm-set select{
   background:#1e2831;color:#e9f1f3;border:1px solid #38454f;border-radius:7px;
   font-size:11px;padding:4px 6px;outline:none;cursor:pointer;max-width:132px;
