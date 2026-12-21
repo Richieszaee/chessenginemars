@@ -294,6 +294,24 @@
 .bfm-rm[data-q="book"]{--q:var(--q-book);background:rgba(210,158,117,.16);border-color:rgba(210,158,117,.38);color:#e8cfb6}
 
 /* ---------------- footer ---------------- */
+/* session summary: accuracy per side plus a tally of every label */
+.bfm-summary{display:none;margin-top:11px;padding:9px 10px;border-radius:11px;
+  background:rgba(255,255,255,.035);border:1px solid var(--bfm-line-soft);cursor:pointer}
+.bfm-summary.show{display:block}
+.bfm-summary:hover{background:rgba(255,255,255,.06)}
+.bfm-sumhead{display:flex;align-items:center;justify-content:space-between;gap:8px;
+  font-size:10px;color:#8496a3;letter-spacing:.02em}
+.bfm-sumname{font-weight:650;color:#a9b8c3}
+.bfm-sumacc{display:flex;align-items:center;gap:5px;font-variant-numeric:tabular-nums}
+.bfm-sumacc i{font-style:normal;color:#4d5a64}
+.bfm-sumacc b{font-weight:800;color:#dfe9ee;font-size:11px}
+.bfm-sumchips{display:flex;flex-wrap:wrap;gap:4px;margin-top:8px}
+.bfm-sumchip{display:inline-flex;align-items:center;gap:3px;padding:1px 6px 1px 2px;
+  border-radius:20px;background:rgba(255,255,255,.05);border:1px solid var(--bfm-line-soft)}
+.bfm-sumchip .bfm-sumi{width:13px;height:13px;border-radius:50%;display:block}
+.bfm-sumchip i{font-style:normal;font-size:10px;font-weight:800;color:#c6d2d9;
+  font-variant-numeric:tabular-nums}
+
 .bfm-foot{
   display:flex;align-items:center;justify-content:center;gap:6px;
   margin-top:11px;padding-top:9px;border-top:1px solid var(--bfm-line-soft);
@@ -315,7 +333,8 @@
 .bfm-panel.bfm-evalonly .bfm-lastcard,
 .bfm-panel.bfm-evalonly .bfm-turn,
 .bfm-panel.bfm-evalonly .bfm-list,
-.bfm-panel.bfm-evalonly .bfm-recent{display:none}
+.bfm-panel.bfm-evalonly .bfm-recent,
+.bfm-panel.bfm-evalonly .bfm-summary{display:none}
 .bfm-panel.bfm-evalonly .bfm-evalrow{margin-bottom:2px}
 .bfm-set select{
   background:#1e2831;color:#e9f1f3;border:1px solid #38454f;border-radius:7px;

@@ -43,6 +43,7 @@ re-embed every badge into `icons.js`.
 | Feature | Details |
 |---|---|
 | **Best-move arrows** | Top 1–4 engine moves drawn straight on the board, numbered, with a continuation preview. Hover a move in the panel to isolate its arrow. |
+| **Session summary** | Live tally of every label plus accuracy for both sides, computed from the win probability each move gave up. |
 | **Evaluation only** | Hide everything on the board and keep just the score and bar — one switch (Alt+E). |
 | **Live move labels** | Every move you (or your opponent) play is graded the moment the engine has the new position. A chess.com-style pop-up announces it, the last move is kept in a card, and a badge appears on the destination square. |
 | **Eval bar** | Smooth win-probability bar, left or right of the board, with mate and result aware labelling. |
@@ -77,7 +78,7 @@ Thresholds live in `review.js` (`classify()`), so they are easy to tune.
 
 ## Install (unpacked)
 
-1. Download `bossfrommars-analysis-2.7.0.zip` and unzip it (or use this repository folder).
+1. Download `bossfrommars-analysis-2.8.0.zip` and unzip it (or use this repository folder).
 2. Open `chrome://extensions`, enable **Developer mode**.
 3. **Load unpacked** → pick the unzipped folder (the one containing `manifest.json`).
 4. Open any chess.com analysis board, bot game, or finished game.
@@ -145,6 +146,16 @@ python3 -m http.server 8080
 
 The preview stubs `chrome.*` and the engine, but runs the real `content.js`, `review.js` and
 `content.css`, so you can see every label without touching chess.com.
+
+## What's new in 2.8.0
+
+* **Session summary with accuracy.** Once three moves have been graded the panel shows a compact card:
+  the running tally of every label (Brilliant ×1, Great ×2, Best ×9 …) and an accuracy figure for
+  White and Black. Accuracy uses chess.com's own curve — a move scores `103.1668·e^(−0.04354·lost
+  win-probability) − 3.1669` — so a 2-point slip still reads as ~91%, and book/forced moves are
+  excluded because they say nothing about how well anyone played. Click the card to reset the tally.
+* **Tidy by default.** The card stays out of the way until there is something to show, and it is
+  hidden in *Evaluation only* mode.
 
 ## What's new in 2.7.0
 

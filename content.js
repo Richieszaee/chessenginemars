@@ -34,6 +34,7 @@
   let lastRecord = null;        // most recently labelled move
   let moveLog = [];             // labelled moves for the recent strip
   let hoverIdx = -1;
+  let graded = [];              // every graded move this session, for the summary
   let labelsLost = false;       // couldn't grade a move because we had no prior eval
   let archivePage = false;      // finished-game / archive page (stepping through a score)
   let panel = null, bar = null, toastEl = null, toastTimer = 0;
@@ -339,6 +340,8 @@
 
   function commit(rec) {
     lastRecord = rec;
+    graded.push(rec);
+    if (graded.length > 300) graded.shift();
     moveLog.push(rec);
     if (moveLog.length > 24) moveLog.shift();
     pendingCheck = null;
@@ -664,6 +667,7 @@
         <div class="bfm-turn"></div>
         <div class="bfm-list"></div>
         <div class="bfm-recent"></div>
+        <div class="bfm-summary"></div>
         <div class="bfm-foot"></div>
 
         <div class="bfm-set">
@@ -908,6 +912,7 @@
         return `<span class="bfm-rm" data-q="${r.label}" title="${R.info(r.label).label}"><i>${num}</i>${r.san}${I.img(r.label, 'bfm-rmi')}</span>`;
       }).join('')
       : '';
+    renderSummary();
 
     panel.querySelector('.bfm-foot').innerHTML =
       `<span class="bfm-dot"></span>${engineName || 'Stockfish 19'} · depth ${best.depth}` +
@@ -915,6 +920,49 @@
       (archivePage ? ' · <span title="Finished/archive game: step through the moves ' +
         'and every position is analysed.">review</span>' : '');
   }
+  // chess.com's accuracy curve: a move's score falls with the win-probability
+  // it gave up, which is why a 2-point slip still reads as ~91%.
+  function moveAccuracy(drop) {
+    const d = Math.max(0, Math.min(100, drop || 0));
+    const a = 103.1668 * Math.exp(-0.04354 * d) - 3.1669;
+    return Math.max(0, Math.min(100, a));
+  }
+  const SUM_ORDER = ['brilliant', 'great', 'tricky', 'best', 'excellent', 'good',
+    'book', 'inaccuracy', 'mistake', 'blunder', 'miss', 'forced'];
+
+  function summary() {
+    const counts = {}, acc = { w: [], b: [] };
+    for (const r of graded) {
+      counts[r.label] = (counts[r.label] || 0) + 1;
+      // book and forced moves say nothing about how well someone played
+      if (r.label === 'book' || r.label === 'forced' || r.label === 'none') continue;
+      if (!r.color) continue;
+      acc[r.color].push(moveAccuracy(r.drop));
+    }
+    const mean = (a) => a.length ? Math.round(a.reduce((x, y) => x + y, 0) / a.length) : null;
+    return { counts, moves: graded.length, white: mean(acc.w), black: mean(acc.b) };
+  }
+  function renderSummary() {
+    if (!panel) return;
+    const el = panel.querySelector('.bfm-summary');
+    if (!el) return;
+    const st = summary();
+    if (st.moves < 3) { el.innerHTML = ''; el.classList.remove('show'); return; }
+    const chips = SUM_ORDER.filter((k) => st.counts[k])
+      .map((k) => `<span class="bfm-sumchip" data-q="${k}" title="${R.info(k).label}">` +
+        `${I.img(k, 'bfm-sumi')}<i>${st.counts[k]}</i></span>`).join('');
+    const acc = [];
+    if (st.white !== null) acc.push(`<span>White <b>${st.white}%</b></span>`);
+    if (st.black !== null) acc.push(`<span>Black <b>${st.black}%</b></span>`);
+    el.innerHTML =
+      `<div class="bfm-sumhead"><span class="bfm-sumname">Session · ${st.moves} moves</span>` +
+      `<span class="bfm-sumacc">${acc.join('<i>·</i>') || ''}</span></div>` +
+      `<div class="bfm-sumchips">${chips}</div>`;
+    el.classList.add('show');
+    el.title = 'Accuracy of every graded move. Click to reset.';
+    el.onclick = () => { graded = []; renderSummary(); };
+  }
+
   function pvText(M) {
     // a short continuation, rendered in a tiny monospace line
     const pv = (M.pv || []).slice(1, 4);
